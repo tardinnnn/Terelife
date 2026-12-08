@@ -1,0 +1,6 @@
+{
+  "name": "teresopolis-openworld-web-prototype",
+  "private": true,
+  "type": "module",
+  "description": "Protótipo web Parte 1: malha real de Teresópolis (OSM) dirigível no navegador."
+}

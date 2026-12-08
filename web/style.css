@@ -1,0 +1,40 @@
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  background: #0c1112; color: #f2f2f2;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+#game { display: block; width: 100vw; height: 100vh; }
+
+.panel {
+  position: fixed; z-index: 10; pointer-events: none;
+  background: rgba(8, 12, 12, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 10px 14px;
+  backdrop-filter: blur(4px);
+}
+
+#hud-top-left { top: 16px; left: 16px; max-width: 340px; }
+.game-name { font-size: 20px; font-weight: 800; letter-spacing: 1px; line-height: 1.05; }
+.game-name span { display: block; font-size: 11px; font-weight: 600; letter-spacing: 4px; color: #ffd23f; }
+#street-name { margin-top: 6px; font-size: 14px; color: #d7e5dd; }
+
+#hud-speed {
+  right: 16px; bottom: 16px; text-align: right; min-width: 110px;
+}
+#speed-value { font-size: 44px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.speed-unit { font-size: 12px; letter-spacing: 2px; color: #ffd23f; }
+
+#minimap {
+  position: fixed; left: 16px; bottom: 16px; z-index: 10;
+  width: 220px; height: 220px; border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.2);
+  background: #14201a;
+}
+
+#hud-help { right: 16px; top: 16px; font-size: 12.5px; line-height: 1.55; color: #cfd8d3; }
+
+#loading {
+  left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-size: 15px; padding: 16px 22px;
+}
