@@ -21,7 +21,7 @@ Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-ce
 
 ### Como rodar o protótipo
 ```powershell
-cd C:\Bruna\gta-teresopolis
+cd C:\Bruna\Terelife
 py tools\fetch_osm.py       # só na primeira vez / pra atualizar os dados
 py tools\process_osm.py
 py -m http.server 8765 --directory web
