@@ -4667,6 +4667,6 @@
 <circle cx="1091.3" cy="404.2" r="4" fill="#ff5252"/>
 <circle cx="1031.6" cy="380.2" r="4" fill="#ff5252"/>
 <circle cx="772.1" cy="411.4" r="4" fill="#ff5252"/>
-<rect x="429.4556717315828" y="138586.52130848603" width="506.26110674875065" height="-137775.6052952695" fill="none" stroke="#ffffff" stroke-width="3" stroke-dasharray="14 8"/>
+<rect x="172.30717306550264" y="138586.52130848603" width="763.4096054148308" height="-137506.64364510792" fill="none" stroke="#ffffff" stroke-width="3" stroke-dasharray="14 8"/>
 <text x="20" y="34" font-family="monospace" font-size="26" fill="#ffffff">Teresópolis — recorte OSM (retângulo branco = núcleo do protótipo)</text>
 </svg>

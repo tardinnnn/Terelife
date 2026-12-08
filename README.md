@@ -11,10 +11,14 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
 - GeoJSON limpo pro jogo (`data/processed/`): vias com nome/classe/mão/lanes/ref,
   prédios com altura estimada, POIs e água.
 - Protótipo web (Three.js) **dirigível sobre a malha real**: carro com direção/freio de mão,
-  minimapa desenhado das ruas reais, HUD com a rua atual pelo nome real. Spawn na Av. Lúcio
-  Meira x Rua Duque de Caxias (Centro). Visual v2: texturas procedurais (asfalto sinalizado,
-  calçadas, fachadas com janelas, telhados), árvores de rua e mata, postes, carros
-  estacionados, nuvens e a Serra dos Órgãos ao fundo.
+  minimapa desenhado das ruas reais, HUD com a rua atual pelo nome real. **Spawn no Mirante
+  do Soberbo** (BR-116 km 92): câmera começa na borda do terraço olhando o vale como no
+  vídeo de referência — queda de ~200 m pro vale de mata, paredão de pedra (Pedra do
+  Elefante) à esquerda subindo ~245 m, crista descendo pra bruma à direita, guardrail,
+  estátua da Imperatriz Teresa Cristina, placa e quiosques; ao acelerar, a câmera volta
+  pra perseguição. Visual v2: texturas procedurais (asfalto sinalizado, calçadas,
+  fachadas com janelas, telhados), árvores de rua e mata, postes, carros estacionados,
+  nuvens e a Serra dos Órgãos ao fundo.
 
 ### Números do recorte (conferidos)
 - 105.173 elementos OSM · 3.245 vias · **890,7 km** de ruas/estradas · 471 POIs nomeados
@@ -33,7 +37,7 @@ Depois abra http://localhost:8765 — **WASD/setas** dirigir, **Espaço** freio 
 **C** câmera, **R** voltar ao spawn. (Requer internet: Three.js vem de CDN.)
 
 ### Limitações honestas desta parte
-- Terreno **plano**: o relevo da serra é a Parte 2 (DEM).
+- Centro ainda **plano**; no Mirante do Soberbo o relevo é esculpido pelo perfil do vídeo (terraço → vale -200 m → paredão +245 m). O DEM real da serra inteira continua sendo a Parte 2.
 - Prédios esparsos (OSM incompleto em Teresópolis) e **sem colisão** ainda.
 - Sem tráfego/pedestres/missões — são partes seguintes.
 

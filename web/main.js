@@ -10,12 +10,12 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 // Parte 2, com o terreno jogável conformado).
 // ---------------------------------------------------------------------------
 
-const ORIGIN = { lat: -22.4115, lon: -42.9670 };
+const ORIGIN = { lat: -22.4374, lon: -42.9777 }; // ponto médio Centro <-> Mirante do Soberbo
 const METERS_PER_DEG_LAT = 111320;
 const METERS_PER_DEG_LON = 111320 * Math.cos(THREE.MathUtils.degToRad(ORIGIN.lat));
-const WORLD_HALF = 3400;
-// Spawn no Centro denso: Av. Lúcio Meira x Rua Duque de Caxias
-const SPAWN = { lat: -22.41215, lon: -42.9683 };
+const WORLD_HALF = 4600;
+// Spawn inicial: Mirante do Soberbo (BR-116, km 92) — terraço de contemplação
+const SPAWN = { lat: -22.46266, lon: -42.98700 };
 
 const ROAD_WIDTH = {
   motorway: 13, trunk: 12, primary: 10.5, secondary: 8.5, tertiary: 7,
@@ -35,6 +35,87 @@ function toWorld(lon, lat) {
 }
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const sstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// --- Sistema local do Mirante do Soberbo -----------------------------------
+// Eixos: u = ao longo da BR-116 (para NE/leste, rumo Teresópolis),
+//        v = perpendicular para SSE (lado do vale/vista).
+// Ponto de referência: ponto mais próximo do POI na pista da BR-116.
+const MIRANTE = (() => {
+  const p = toWorld(-42.98697, -22.462535);
+  const ux = 0.991, uz = -0.133;
+  const len = Math.hypot(ux, uz);
+  return { x: p.x, z: p.z, ux: ux / len, uz: uz / len, vx: 0.133 / len, vz: 0.991 / len };
+})();
+function miranteLocal(x, z) {
+  const dx = x - MIRANTE.x, dz = z - MIRANTE.z;
+  return { along: dx * MIRANTE.ux + dz * MIRANTE.uz, across: dx * MIRANTE.vx + dz * MIRANTE.vz };
+}
+function mirantePt(along, across, yOff = 0) {
+  const x = MIRANTE.x + MIRANTE.ux * along + MIRANTE.vx * across;
+  const z = MIRANTE.z + MIRANTE.uz * along + MIRANTE.vz * across;
+  return new THREE.Vector3(x, heightAt(x, z) + yOff, z);
+}
+const MIRANTE_RECT = { a0: -1250, a1: 1650, c0: -650, c1: 2550 };
+// Perfil de travessia (across -> altura relativa ao terraço), do vídeo:
+// terraço plano, queda íngreme pro vale de mata (-200 m), depois o paredão
+// de pedra (Pedra do Elefante) sobe à esquerda da vista até ~+245 m.
+const VALLEY_PROFILE = [
+  [-650, 58], [-420, 42], [-220, 21], [-120, 9], [-45, 2], [30, 0], [58, -6],
+  [95, -44], [180, -100], [320, -148], [520, -184], [760, -208], [950, -198],
+  [1120, -140], [1260, -52], [1410, 84], [1560, 196], [1710, 248], [1900, 258],
+  [2150, 222], [2550, 150],
+];
+function interpProfile(across) {
+  const P = VALLEY_PROFILE;
+  if (across <= P[0][0]) return P[0][1];
+  for (let i = 0; i < P.length - 1; i++) {
+    if (across <= P[i + 1][0]) {
+      const t = (across - P[i][0]) / (P[i + 1][0] - P[i][0]);
+      return lerp(P[i][1], P[i + 1][1], t);
+    }
+  }
+  return P[P.length - 1][1];
+}
+function heightAtLocal(along, across) {
+  const R = MIRANTE_RECT;
+  const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
+  if (inside <= -300) return 0;
+  const fall = sstep(0, 300, inside);
+  if (fall <= 0) return 0;
+  const shift = across > 800 ? 55 * Math.sin(along * 0.006) + 25 * Math.sin(along * 0.017 + 2) : 0;
+  let h = interpProfile(across - shift);
+  if (across > 1100) {
+    let f = 0.92 + 0.08 * Math.sin(along * 0.004 + 0.7) + 0.04 * Math.sin(along * 0.013);
+    if (along < -150) f *= Math.max(0.18, 1 - ((-150 - along) / 600) * 0.82); // crista desce para a bruma (SW)
+    h = -50 + (h + 50) * f;
+  }
+  const roughAmp = sstep(14, 60, Math.abs(across)) * (across > 900 ? 0.35 : 1);
+  h += (6 * Math.sin(along * 0.013 + across * 0.009)
+      + 4 * Math.sin(along * 0.047 - across * 0.031)
+      + 2.5 * Math.sin((along + across) * 0.09)) * roughAmp;
+  // corredor da pista: segue o greide da BR-116
+  const roadY = THREE.MathUtils.clamp(along * 0.008, -10, 12);
+  h = lerp(h, roadY, 1 - sstep(13, 26, Math.abs(across)));
+  // terraço do mirante: retângulo plano na borda do abismo
+  const dxo = Math.max(-45 - along, along - 40, 0);
+  const dzo = Math.max(12 - across, across - 58, 0);
+  const tf = 1 - sstep(0, 8, Math.hypot(dxo, dzo));
+  h = lerp(h, 0, tf);
+  return h * fall;
+}
+function heightAt(x, z) {
+  const { along, across } = miranteLocal(x, z);
+  return heightAtLocal(along, across);
+}
+function slopeAtLocal(along, across) {
+  const e = 12;
+  const da = (heightAtLocal(along + e, across) - heightAtLocal(along - e, across)) / (2 * e);
+  const dc = (heightAtLocal(along, across + e) - heightAtLocal(along, across - e)) / (2 * e);
+  return Math.hypot(da, dc);
+}
 
 // --- Texturas procedurais (canvas) -----------------------------------------
 function makeTexture(size, draw, { repeat = true } = {}) {
@@ -276,14 +357,14 @@ const clouds = [];
     return Math.max(140, 300 + north * 1050 + west * 460 + n);
   };
   const rows = [ // [fatorRaio, fatorAltura]
-    [5000, 0], [1, 0.55], [1.12, 1], [1.3, 0.4], [10000, 0],
+    [10500, 0], [1, 0.55], [1.12, 1], [1.3, 0.4], [16500, 0],
   ];
   const positions = [], colors = [];
   const cLow = new THREE.Color(0x385136), cHigh = new THREE.Color(0x62755d), cRock = new THREE.Color(0x7a7d74);
   const col = new THREE.Color();
   const vert = (a, rowIdx, ridgeR, h) => {
     const [rf, hf] = rows[rowIdx];
-    const rr = 6400 + Math.sin(a * 5.1) * 500; // raio da crista por ângulo (sem rachadura entre segmentos)
+    const rr = 11800 + Math.sin(a * 5.1) * 900; // raio da crista por ângulo (sem rachadura entre segmentos)
     const r = rowIdx === 0 ? rf : rowIdx === 4 ? rf : rr * rf;
     const y = h * hf - 2;
     col.copy(cLow).lerp(hf > 0.75 ? cRock : cHigh, hf * rand(0.7, 1));
@@ -314,15 +395,28 @@ const clouds = [];
     new THREE.CircleGeometry(15000, 48),
     new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 })
   );
-  far.rotation.x = -Math.PI / 2; far.position.y = -0.1;
+  far.rotation.x = -Math.PI / 2; far.position.y = -260; // abaixo do vale do mirante (Baixada ao longe)
   scene.add(far);
 
   const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(170, 170); coreTex.needsUpdate = true;
+  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 200, 200);
+  coreGeo.rotateX(-Math.PI / 2);
+  { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
+    // Sob o patch de alta resolução ele desce 3 m pra não brigar no z-buffer.
+    const pa = coreGeo.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), z = pa.getZ(i);
+      const { along, across } = miranteLocal(x, z);
+      const R = MIRANTE_RECT;
+      const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
+      pa.setY(i, heightAt(x, z) - 3 * sstep(0, 300, inside));
+    }
+    coreGeo.computeVertexNormals();
+  }
   const core = new THREE.Mesh(
-    new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600),
+    coreGeo,
     new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 })
   );
-  core.rotation.x = -Math.PI / 2;
   core.receiveShadow = true;
   scene.add(core);
 }
@@ -354,7 +448,10 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12) {
           [[a.x + px, a.z + pz], [0, v0]], [[b.x - px, b.z - pz], [1, v1]], [[a.x - px, a.z - pz], [1, v0]],
           [[a.x + px, a.z + pz], [0, v0]], [[b.x + px, b.z + pz], [0, v1]], [[b.x - px, b.z - pz], [1, v1]],
         ];
-        for (const [[x, z], [u, v]] of quad) { positions.push(x, y, z); uvs.push(u, v); }
+        for (const [[x, z], [u, v]] of quad) {
+          positions.push(x, typeof y === 'function' ? y(x, z) : y, z);
+          uvs.push(u, v);
+        }
         dist += len;
       }
     }
@@ -380,6 +477,10 @@ function buildBuildings(features) {
     });
     if (pts2d.length < 3) return;
     const h = Math.max(2.6, f.properties.height_m || 4);
+    const baseY = heightAt(
+      pts2d.reduce((s, p) => s + p.x, 0) / pts2d.length,
+      pts2d.reduce((s, p) => s + p.y, 0) / pts2d.length
+    );
     let area = 0;
     for (let i = 0; i < pts2d.length; i++) {
       const a = pts2d[i], b = pts2d[(i + 1) % pts2d.length];
@@ -402,8 +503,8 @@ function buildBuildings(features) {
       const a = pts2d[i], b = pts2d[(i + 1) % pts2d.length];
       const L = a.distanceTo(b);
       const u0 = cum / 9, u1 = (cum + L) / 9, v1 = h / 9;
-      push(G, a.x, 0, a.y, u0, 0); push(G, b.x, 0, b.y, u1, 0); push(G, b.x, h, b.y, u1, v1);
-      push(G, a.x, 0, a.y, u0, 0); push(G, b.x, h, b.y, u1, v1); push(G, a.x, h, a.y, u0, v1);
+      push(G, a.x, baseY, a.y, u0, 0); push(G, b.x, baseY, b.y, u1, 0); push(G, b.x, baseY + h, b.y, u1, v1);
+      push(G, a.x, baseY, a.y, u0, 0); push(G, b.x, baseY + h, b.y, u1, v1); push(G, a.x, baseY + h, a.y, u0, v1);
       cum += L;
     }
 
@@ -420,16 +521,16 @@ function buildBuildings(features) {
       const ov = 0.35;
       const x1 = minX - ov, x2 = maxX + ov, z1 = minZ - ov, z2 = maxZ + ov;
       const roofH = THREE.MathUtils.clamp(Math.min(bw, bd) * 0.3, 0.9, 2.4);
-      const A = { x: x1, y: h, z: z1 }, B = { x: x2, y: h, z: z1 }, C = { x: x2, y: h, z: z2 }, D = { x: x1, y: h, z: z2 };
+      const A = { x: x1, y: baseY + h, z: z1 }, B = { x: x2, y: baseY + h, z: z1 }, C = { x: x2, y: baseY + h, z: z2 }, D = { x: x1, y: baseY + h, z: z2 };
       if (bw >= bd) {
         const ins = bw * 0.22;
-        const R1 = { x: x1 + ins, y: h + roofH, z: (z1 + z2) / 2 }, R2 = { x: x2 - ins, y: h + roofH, z: (z1 + z2) / 2 };
+        const R1 = { x: x1 + ins, y: baseY + h + roofH, z: (z1 + z2) / 2 }, R2 = { x: x2 - ins, y: baseY + h + roofH, z: (z1 + z2) / 2 };
         roofTri(A, B, R2); roofTri(A, R2, R1);
         roofTri(C, D, R1); roofTri(C, R1, R2);
         roofTri(A, R1, D, 0.85); roofTri(B, C, R2, 0.85);
       } else {
         const ins = bd * 0.22;
-        const R1 = { x: (x1 + x2) / 2, y: h + roofH, z: z1 + ins }, R2 = { x: (x1 + x2) / 2, y: h + roofH, z: z2 - ins };
+        const R1 = { x: (x1 + x2) / 2, y: baseY + h + roofH, z: z1 + ins }, R2 = { x: (x1 + x2) / 2, y: baseY + h + roofH, z: z2 - ins };
         roofTri(A, D, R2); roofTri(A, R2, R1);
         roofTri(B, C, R1); roofTri(B, R1, R2);
         roofTri(A, B, R1, 0.85); roofTri(D, C, R2, 0.85);
@@ -438,7 +539,7 @@ function buildBuildings(features) {
       const faces = THREE.ShapeUtils.triangulateShape(pts2d, []);
       for (const face of faces) {
         const [a, b, c] = face.map((i) => pts2d[i]);
-        roofTri({ x: a.x, y: h + 0.06, z: a.y }, { x: b.x, y: h + 0.06, z: b.y }, { x: c.x, y: h + 0.06, z: c.y }, 0.8);
+        roofTri({ x: a.x, y: baseY + h + 0.06, z: a.y }, { x: b.x, y: baseY + h + 0.06, z: b.y }, { x: c.x, y: baseY + h + 0.06, z: c.y }, 0.8);
       }
     }
   });
@@ -498,7 +599,7 @@ function buildParkedCars() {
     const flip = Math.random() > 0.5 ? 1 : -1;
     const yaw = yawOf(p.dirX * flip, p.dirZ * flip);
     mats.push({ m: new THREE.Matrix4().compose(
-      new THREE.Vector3(p.x, 0.05, p.z),
+      new THREE.Vector3(p.x, heightAt(p.x, p.z) + 0.02, p.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
       new THREE.Vector3(1, 1, 1)), color: pick(colors) });
   }
@@ -553,9 +654,9 @@ function buildVegetation() {
   const greens = [0x4a6b3c, 0x55794a, 0x3f6134, 0x63824c, 0x4d7042];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(it.x, 0, it.z),
+      new THREE.Vector3(it.x, heightAt(it.x, it.z) - 0.05, it.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
-      new THREE.Vector3(it.s, it.s, it.s));
+      new THREE.Vector3(it.s * 1.6, it.s * 0.62, it.s * 1.6));
     trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
     canopies.setColorAt(i, new THREE.Color(it.forest ? pick(greens) : 0x5d7d45));
   });
@@ -595,7 +696,7 @@ function buildLamps() {
     const s = spots[i];
     const yaw = Math.atan2(-s.pz, s.px); // +x local -> perpendicular da rua
     const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(s.x, 0, s.z),
+      new THREE.Vector3(s.x, heightAt(s.x, s.z), s.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
       new THREE.Vector3(1, 1, 1));
     poles.setMatrixAt(i, m); arms.setMatrixAt(i, m); heads.setMatrixAt(i, m);
@@ -652,7 +753,236 @@ function buildCar() {
     car.add(pivot);
     wheels.push({ pivot, spinner, front: z < 0 });
   }
+  car.rotation.order = 'YXZ';
   return { group: car, wheels };
+}
+
+// --- Mirante do Soberbo: terreno, floresta, estruturas e Dedo de Deus -----
+function buildMiranteTerrain() {
+  const R = MIRANTE_RECT, NA = 130, NC = 145;
+  const noiseTex = makeTexture(256, (ctx, s) => {
+    ctx.fillStyle = '#d9d9d9'; ctx.fillRect(0, 0, s, s);
+    speckle(ctx, s, 2600, ['#c4c4c4', '#ececec', '#b5b5b5', '#cfd4c8'], 0.7, 2.6);
+  });
+  const C = {
+    gravel: new THREE.Color(0x8d8578), forest: new THREE.Color(0x39502e),
+    forestLight: new THREE.Color(0x4d663d), rock: new THREE.Color(0x6b5d52),
+    rockLight: new THREE.Color(0x7d7468), scrub: new THREE.Color(0x66704f),
+  };
+  const positions = [], uvs = [], colors = [], indices = [];
+  const col = new THREE.Color();
+  for (let ia = 0; ia <= NA; ia++) {
+    for (let ic = 0; ic <= NC; ic++) {
+      const along = lerp(R.a0, R.a1, ia / NA);
+      const across = lerp(R.c0, R.c1, ic / NC);
+      const p = mirantePt(along, across, 0.07);
+      positions.push(p.x, p.y, p.z);
+      uvs.push(along / 25, across / 25);
+      const h = heightAtLocal(along, across);
+      const slope = slopeAtLocal(along, across);
+      const inTerrace = along >= -45 && along <= 40 && across >= 12 && across <= 58;
+      const patchNoise = 0.5 + 0.5 * Math.sin(along * 0.021 + across * 0.017) * Math.sin(along * 0.008 - across * 0.013);
+      if (inTerrace) col.copy(C.gravel);
+      else if (slope > 1.15 || (across > 1240 && h > -30)) col.copy(C.rock).lerp(C.rockLight, 0.35 + 0.3 * Math.sin(along * 0.045 + across * 0.008));
+      else if (h > 150) col.copy(C.rockLight).lerp(C.scrub, across > 1240 ? patchNoise * 0.18 : patchNoise * 0.45);
+      else col.copy(C.forest).lerp(C.forestLight, patchNoise * 0.35); // encosta íngreme do vale também é mata fechada
+      colors.push(col.r, col.g, col.b);
+    }
+  }
+  for (let ia = 0; ia < NA; ia++) {
+    for (let ic = 0; ic < NC; ic++) {
+      const a = ia * (NC + 1) + ic, b = a + NC + 1, c = a + 1, d = b + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: noiseTex, vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
+  mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  scene.add(mesh);
+}
+
+function buildMiranteForest() {
+  const mats = [];
+  let attempts = 0;
+  while (mats.length < 2600 && attempts < 14000) {
+    attempts++;
+    const along = rand(-1150, 1500);
+    const across = Math.random() < 0.55 ? rand(62, 520) : rand(-500, 2350); // faixa logo abaixo da borda: mata mais densa
+    if (Math.abs(across) < 15) continue;
+    if (along >= -55 && along <= 50 && across >= 6 && across <= 66) continue; // terraço
+    const h = heightAtLocal(along, across);
+    if (h > 165 || slopeAtLocal(along, across) > 0.8) continue;
+    const p = mirantePt(along, across);
+    mats.push({ x: p.x, y: h, z: p.z, s: across > 250 ? rand(1.7, 3.3) : rand(1.2, 2.1), yaw: rand(0, 6.28) });
+  }
+  if (!mats.length) return;
+  const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
+  const canopyGeo = new THREE.IcosahedronGeometry(1.8, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.8, 0);
+  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
+  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
+  const greens = [0x3d5c33, 0x4a6b3c, 0x36512e, 0x55794a, 0x43643a];
+  mats.forEach((it, i) => {
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(it.x, it.y - 0.1, it.z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
+      new THREE.Vector3(it.s * 1.6, it.s * 0.62, it.s * 1.6));
+    trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
+    canopies.setColorAt(i, new THREE.Color(pick(greens)));
+  });
+  trunks.castShadow = canopies.castShadow = true;
+  scene.add(trunks, canopies);
+}
+
+function buildMiranteStructures() {
+  const group = new THREE.Group();
+  scene.add(group);
+  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa0a3, metalness: 0.7, roughness: 0.45 });
+  const yawAlong = Math.atan2(-MIRANTE.uz, MIRANTE.ux);
+  const yawView = yawOf(MIRANTE.vx, MIRANTE.vz);
+  const yawRoad = yawOf(-MIRANTE.vx, -MIRANTE.vz);
+
+  // guarda-corpo do terraço (sobre o abismo)
+  {
+    const postGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.05, 6); postGeo.translate(0, 0.52, 0);
+    const postsAlong = [];
+    for (let a = -42; a <= 38.01; a += 3.8) postsAlong.push(a);
+    const posts = new THREE.InstancedMesh(postGeo, steel, postsAlong.length);
+    postsAlong.forEach((a, i) => {
+      posts.setMatrixAt(i, new THREE.Matrix4().compose(mirantePt(a, 54), new THREE.Quaternion(), new THREE.Vector3(1, 1, 1)));
+    });
+    const pairs = postsAlong.length - 1;
+    const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), steel, pairs * 2);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yawAlong, 0));
+    for (let i = 0; i < pairs; i++) {
+      const mid = (postsAlong[i] + postsAlong[i + 1]) / 2;
+      for (let j = 0; j < 2; j++) {
+        rails.setMatrixAt(i * 2 + j, new THREE.Matrix4().compose(mirantePt(mid, 54, j === 0 ? 0.58 : 0.98), q, new THREE.Vector3(3.9, 0.07, 0.05)));
+      }
+    }
+    posts.castShadow = rails.castShadow = true;
+    group.add(posts, rails);
+  }
+
+  // estátua da Imperatriz Teresa Cristina, voltada para a vista
+  {
+    const statue = new THREE.Group();
+    statue.position.copy(mirantePt(6, 44));
+    statue.rotation.y = yawView;
+    const marble = new THREE.MeshStandardMaterial({ color: 0xded7ca, roughness: 0.55 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xc9a45c, metalness: 0.7, roughness: 0.35 });
+    const concrete = new THREE.MeshStandardMaterial({ color: 0x8f8c84, roughness: 0.95 });
+    const add = (geo, mat, x, y, z) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z); m.castShadow = true;
+      statue.add(m); return m;
+    };
+    add(new THREE.BoxGeometry(1.5, 1.7, 1.5), concrete, 0, 0.85, 0);
+    add(new THREE.CylinderGeometry(0.34, 0.58, 1.5, 10), marble, 0, 2.45, 0);
+    add(new THREE.CylinderGeometry(0.3, 0.37, 0.75, 10), marble, 0, 3.55, 0);
+    add(new THREE.SphereGeometry(0.21, 12, 10), marble, 0, 4.12, 0);
+    add(new THREE.CylinderGeometry(0.17, 0.19, 0.16, 10), gold, 0, 4.32, 0);
+    const armL = add(new THREE.CylinderGeometry(0.07, 0.07, 0.85, 6), marble, -0.42, 3.5, 0); armL.rotation.z = 0.7;
+    const armR = add(new THREE.CylinderGeometry(0.07, 0.07, 0.85, 6), marble, 0.42, 3.5, 0); armR.rotation.z = -0.7;
+    group.add(statue);
+  }
+
+  // placa do mirante, de frente pra pista
+  {
+    const sign = new THREE.Group();
+    sign.position.copy(mirantePt(-34, 16));
+    sign.rotation.y = yawRoad;
+    const wood = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.95 });
+    const darkWood = new THREE.MeshStandardMaterial({ color: 0x4a3826, roughness: 0.95 });
+    for (const sx of [-1.25, 1.25]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.3, 0.14), wood);
+      post.position.set(sx, 1.15, 0); post.castShadow = true;
+      sign.add(post);
+    }
+    const board = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.95, 0.08), darkWood);
+    board.position.set(0, 1.95, 0); board.castShadow = true;
+    sign.add(board);
+    const sc = document.createElement('canvas'); sc.width = 1024; sc.height = 256;
+    const sctx = sc.getContext('2d');
+    sctx.fillStyle = '#4a3826'; sctx.fillRect(0, 0, 1024, 256);
+    sctx.strokeStyle = '#e8dcc3'; sctx.lineWidth = 6; sctx.strokeRect(14, 14, 996, 228);
+    sctx.fillStyle = '#f3ead2'; sctx.textAlign = 'center';
+    sctx.font = 'bold 74px Georgia, serif';
+    sctx.fillText('MIRANTE DO SOBERBO', 512, 118);
+    sctx.font = '44px Georgia, serif';
+    sctx.fillText('BR-116 • Km 92', 512, 192);
+    const signTex = new THREE.CanvasTexture(sc);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(3.15, 0.8), new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.9 }));
+    face.rotation.y = Math.PI;
+    face.position.set(0, 1.95, -0.05);
+    sign.add(face);
+    group.add(sign);
+  }
+
+  // quiosques de comida ao longo do acesso
+  {
+    const awnings = [0xb8322a, 0x2e7d46, 0xd9a426];
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc4, roughness: 0.9 });
+    [58, 74, 90].forEach((a, i) => {
+      const k = new THREE.Group();
+      k.position.copy(mirantePt(a, 15));
+      k.rotation.y = yawRoad;
+      const add = (geo, mat, x, y, z) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z); m.castShadow = true;
+        k.add(m); return m;
+      };
+      add(new THREE.BoxGeometry(3.4, 2.5, 2.6), wallMat, 0, 1.25, 0);
+      const awn = add(new THREE.BoxGeometry(3.9, 0.08, 1.6), new THREE.MeshStandardMaterial({ color: awnings[i], roughness: 0.8 }), 0, 2.72, -1.7);
+      awn.rotation.x = -0.35;
+      add(new THREE.BoxGeometry(3.4, 0.9, 0.5), new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.95 }), 0, 0.45, -1.5);
+      add(new THREE.BoxGeometry(1.7, 0.42, 0.06), new THREE.MeshStandardMaterial({ color: awnings[i], roughness: 0.8 }), 0, 2.25, -1.32);
+      group.add(k);
+    });
+  }
+}
+
+function buildDedo() {
+  const base = toWorld(-42.955, -22.397);
+  const g = new THREE.Group();
+  g.position.set(base.x, 0, base.z);
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x71695f, roughness: 1, flatShading: true });
+  const forestMat = new THREE.MeshStandardMaterial({ color: 0x3d5238, roughness: 1, flatShading: true });
+  const jitter = (geo, amt) => {
+    const pa = geo.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i);
+      const r = Math.hypot(x, z);
+      if (r < 2) continue;
+      const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
+      const f = 1 + ((n - Math.floor(n)) - 0.5) * amt;
+      pa.setX(i, x * f); pa.setZ(i, z * f);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+  const skirt = new THREE.Mesh(jitter(new THREE.ConeGeometry(980, 430, 9), 0.1), forestMat);
+  skirt.position.y = -120 + 215;
+  skirt.rotation.y = Math.PI / 4;
+  skirt.scale.set(0.8, 1, 1.55);
+  g.add(skirt);
+  const peaks = [
+    [430, 880, 0], [350, 700, 540], [300, 560, -500], [255, 470, 1010],
+  ];
+  for (const [r, h, d] of peaks) {
+    const cone = new THREE.Mesh(jitter(new THREE.ConeGeometry(r, h, 7), 0.22), rockMat);
+    cone.position.set(0.7 * d, -120 + h / 2, 0.7 * d);
+    cone.rotation.y = Math.PI / 4;
+    cone.scale.set(0.82, 1, 1.45);
+    g.add(cone);
+  }
+  scene.add(g);
 }
 
 // --- Registro de ruas (HUD/minimapa/spawn/props) ----------------------------
@@ -682,18 +1012,32 @@ function closestOnSegment(px, pz, ax, az, bx, bz) {
   return { dist: Math.hypot(px - cx, pz - cz), x: cx, z: cz };
 }
 
-function findSpawn() {
+// Enquadra o sistema local do mirante a partir do segmento real da BR-116
+// mais próximo do POI (direção leste = rumo Teresópolis).
+function computeMiranteFrame() {
   const target = toWorld(SPAWN.lon, SPAWN.lat);
   let best = null;
   for (const f of roadFeatures) {
-    if (PATHS.includes(f.properties.highway)) continue;
+    if (!['trunk', 'trunk_link'].includes(f.properties.highway)) continue;
     const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
     for (let i = 0; i < pts.length - 1; i++) {
       const r = closestOnSegment(target.x, target.z, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
       if (!best || r.dist < best.dist) best = { ...r, ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z };
     }
   }
-  return { x: best.x, z: best.z, heading: Math.atan2(best.bx - best.ax, -(best.bz - best.az)) };
+  if (!best) return;
+  let ux = best.bx - best.ax, uz = best.bz - best.az;
+  const len = Math.hypot(ux, uz) || 1;
+  ux /= len; uz /= len;
+  if (ux < 0) { ux = -ux; uz = -uz; }
+  Object.assign(MIRANTE, { x: best.x, z: best.z, ux, uz, vx: -uz, vz: ux });
+}
+
+function findSpawn() {
+  // Carro estacionado no terraço do mirante, de frente para o vale (como no vídeo)
+  const x = MIRANTE.x + MIRANTE.vx * 34 - MIRANTE.ux * 6;
+  const z = MIRANTE.z + MIRANTE.vz * 34 - MIRANTE.uz * 6;
+  return { x, z, heading: Math.atan2(MIRANTE.vx, -MIRANTE.vz) };
 }
 
 function nearestStreetLabel(x, z) {
@@ -741,6 +1085,7 @@ function drawMinimap(st) {
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
 let carState = null, car = null, cameraMode = 0;
+let spawnView = true; // câmera começa na borda do terraço, enquadrando o vale como no vídeo
 
 async function init() {
   const [roadsJson, buildingsJson, waterJson] = await Promise.all([
@@ -750,13 +1095,14 @@ async function init() {
   ]);
   roadFeatures = roadsJson.features;
   registerRoads(roadFeatures);
+  computeMiranteFrame();
 
   const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
   const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
 
   // calçadas (faixa de concreto sob o asfalto)
   const sidewalks = new THREE.Mesh(
-    buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.035, 1 / 6),
+    buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, (x, z) => heightAt(x, z) + 0.09, 1 / 6),
     new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.95, side: THREE.DoubleSide })
   );
   sidewalks.receiveShadow = true;
@@ -764,7 +1110,7 @@ async function init() {
 
   const asphalt = (pred, tex, tint) => {
     const m = new THREE.Mesh(
-      buildRibbons(byClass(pred), widthOf, 0.06, 1 / 12),
+      buildRibbons(byClass(pred), widthOf, (x, z) => heightAt(x, z) + 0.12, 1 / 12),
       new THREE.MeshStandardMaterial({ map: tex, color: tint, roughness: 0.94, side: THREE.DoubleSide })
     );
     m.receiveShadow = true;
@@ -774,14 +1120,26 @@ async function init() {
   scene.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xf2f2f2));
   scene.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d));
 
+  const waterFeatures = waterJson.features.filter((f) => {
+    const cs = f.geometry.type === 'Polygon' ? f.geometry.coordinates[0] : f.geometry.coordinates;
+    const lon = cs.reduce((s, c) => s + c[0], 0) / cs.length;
+    const lat = cs.reduce((s, c) => s + c[1], 0) / cs.length;
+    const w = toWorld(lon, lat);
+    const { along, across } = miranteLocal(w.x, w.z);
+    return slopeAtLocal(along, across) < 0.22; // rio não gruda em paredão
+  });
   const water = new THREE.Mesh(
-    buildRibbons(waterJson.features, () => 8, 0.045, 1 / 10),
+    buildRibbons(waterFeatures, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
     new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
   );
   scene.add(water);
 
   for (const m of buildBuildings(buildingsJson.features)) scene.add(m);
 
+  buildMiranteTerrain();
+  buildMiranteForest();
+  buildMiranteStructures();
+  buildDedo();
   buildVegetation();
   buildLamps();
   buildParkedCars();
@@ -792,11 +1150,11 @@ async function init() {
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, 0, carState.z);
-  const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
-  camPos.set(carState.x - fx * 9.5, 4.2, carState.z - fz * 9.5);
+  const edgeCam = mirantePt(-14, 58, 1.8);
+  camPos.set(edgeCam.x, edgeCam.y, edgeCam.z);
 
   loadingEl.style.display = 'none';
-  console.log(`[protótipo v2] ${roadFeatures.length} vias, ${buildingsJson.features.length} prédios`);
+  console.log(`[protótipo v3] ${roadFeatures.length} vias, ${buildingsJson.features.length} prédios`);
 }
 
 init().catch((err) => {
@@ -809,9 +1167,11 @@ const keys = new Set();
 window.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   keys.add(e.code);
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) spawnView = false;
   if (e.code === 'KeyR' && carState && car) {
     const spawn = findSpawn();
     carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
+    spawnView = true;
   }
   if (e.code === 'KeyC') cameraMode = (cameraMode + 1) % 3;
 });
@@ -852,19 +1212,35 @@ function step(dt) {
   carState.x = THREE.MathUtils.clamp(carState.x, -WORLD_HALF, WORLD_HALF);
   carState.z = THREE.MathUtils.clamp(carState.z, -WORLD_HALF, WORLD_HALF);
 
-  car.group.position.set(carState.x, 0, carState.z);
+  const carY = heightAt(carState.x, carState.z);
+  const hF = heightAt(carState.x + fx * 1.45, carState.z + fz * 1.45);
+  const hB = heightAt(carState.x - fx * 1.45, carState.z - fz * 1.45);
+  car.group.position.set(carState.x, carY, carState.z);
   car.group.rotation.y = -carState.heading;
+  car.group.rotation.x = Math.atan2(hF - hB, 2.9);
   for (const w of car.wheels) {
     if (w.front) w.pivot.rotation.y = carState.steer;
     w.spinner.rotation.x += (carState.speed / 0.34) * dt;
   }
 
-  const dist = cameraMode === 0 ? 9.5 : cameraMode === 1 ? 17 : 7;
-  const hgt = cameraMode === 2 ? 26 : 4.2;
-  const desired = new THREE.Vector3(carState.x - fx * dist, hgt, carState.z - fz * dist);
-  camPos.lerp(desired, 1 - Math.exp(-dt * (cameraMode === 2 ? 3 : 6)));
+  let lookX = carState.x + fx * 5, lookY = carY + 1.1, lookZ = carState.z + fz * 5;
+  let desired, camRate = cameraMode === 2 ? 3 : 6;
+  if (spawnView && cameraMode === 0) {
+    // câmera na borda do terraço (como a foto do vídeo): vale abaixo,
+    // paredão de pedra à esquerda, horizonte com bruma à direita.
+    // Ao acelerar, ela volta sozinha pra perseguição atrás do carro.
+    desired = mirantePt(-14, 58, 1.8);
+    const lp = mirantePt(160, 850);
+    lookX = lp.x; lookZ = lp.z; lookY = lp.y + 35;
+    camRate = 2.2;
+  } else {
+    const dist = cameraMode === 0 ? 9.5 : cameraMode === 1 ? 17 : 7;
+    const hgt = cameraMode === 2 ? 26 : 4.2;
+    desired = new THREE.Vector3(carState.x - fx * dist, carY + hgt, carState.z - fz * dist);
+  }
+  camPos.lerp(desired, 1 - Math.exp(-dt * camRate));
   camera.position.copy(camPos);
-  camera.lookAt(carState.x + fx * 5, 1.1, carState.z + fz * 5);
+  camera.lookAt(lookX, lookY, lookZ);
 
   sun.position.set(carState.x + 700, 1100, carState.z - 450);
   sun.target.position.set(carState.x, 0, carState.z);
