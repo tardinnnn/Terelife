@@ -11,7 +11,10 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
 - GeoJSON limpo pro jogo (`data/processed/`): vias com nome/classe/mão/lanes/ref,
   prédios com altura estimada, POIs e água.
 - Protótipo web (Three.js) **dirigível sobre a malha real**: carro com direção/freio de mão,
-  minimapa desenhado das ruas reais, HUD com a rua atual pelo nome real. Spawn na Praça Olímpica.
+  minimapa desenhado das ruas reais, HUD com a rua atual pelo nome real. Spawn na Av. Lúcio
+  Meira x Rua Duque de Caxias (Centro). Visual v2: texturas procedurais (asfalto sinalizado,
+  calçadas, fachadas com janelas, telhados), árvores de rua e mata, postes, carros
+  estacionados, nuvens e a Serra dos Órgãos ao fundo.
 
 ### Números do recorte (conferidos)
 - 105.173 elementos OSM · 3.245 vias · **890,7 km** de ruas/estradas · 471 POIs nomeados
