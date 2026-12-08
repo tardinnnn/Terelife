@@ -1,87 +1,40 @@
-/* HUD pop art / banda desenhada — espírito GTA 6: cor chapada, contorno
-   preto grosso, sombra dura deslocada, tipografia de pôster. */
 html, body {
   margin: 0; padding: 0; height: 100%; overflow: hidden;
-  background: #141425; color: #fff;
-  font-family: "Arial Black", "Segoe UI", system-ui, sans-serif;
+  background: #0c1112; color: #f2f2f2;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 #game { display: block; width: 100vw; height: 100vh; }
 
-/* retícula Ben-Day sobre a tela inteira (trama de HQ) */
-#pop-dots {
-  position: fixed; inset: 0; z-index: 5; pointer-events: none;
-  background-image: radial-gradient(rgba(12, 12, 30, 0.20) 1.1px, transparent 1.5px);
-  background-size: 7px 7px;
-  mix-blend-mode: multiply;
-  opacity: 0.55;
-}
-
 .panel {
   position: fixed; z-index: 10; pointer-events: none;
-  border: 3px solid #11111f;
-  border-radius: 14px;
-  box-shadow: 7px 7px 0 #11111f;
+  background: rgba(8, 12, 12, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
   padding: 10px 14px;
+  backdrop-filter: blur(4px);
 }
 
-#hud-top-left {
-  top: 18px; left: 18px; max-width: 350px;
-  background: #ff2e88;
-  transform: rotate(-2deg);
-}
-.game-name {
-  font-family: Impact, "Arial Black", sans-serif;
-  font-size: 30px; line-height: 0.95; letter-spacing: 1px;
-  color: #ffffff;
-  text-shadow: 3px 3px 0 #11111f;
-}
-.game-name span {
-  display: block; font-size: 13px; letter-spacing: 6px;
-  color: #ffe600;
-  text-shadow: 2px 2px 0 #11111f;
-}
-#street-name {
-  display: inline-block; margin-top: 9px;
-  background: #11111f; color: #ffffff;
-  font-size: 13px; font-weight: 700; letter-spacing: 0.4px;
-  padding: 5px 10px; border-radius: 8px;
-  transform: rotate(1deg);
-}
+#hud-top-left { top: 16px; left: 16px; max-width: 340px; }
+.game-name { font-size: 20px; font-weight: 800; letter-spacing: 1px; line-height: 1.05; }
+.game-name span { display: block; font-size: 11px; font-weight: 600; letter-spacing: 4px; color: #ffd23f; }
+#street-name { margin-top: 6px; font-size: 14px; color: #d7e5dd; }
 
 #hud-speed {
-  right: 18px; bottom: 18px;
-  width: 118px; height: 118px; border-radius: 50%;
-  background: #2ec4b6;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  padding: 0; transform: rotate(3deg);
+  right: 16px; bottom: 16px; text-align: right; min-width: 110px;
 }
-#speed-value {
-  font-family: Impact, "Arial Black", sans-serif;
-  font-size: 46px; line-height: 0.95;
-  color: #ffffff; text-shadow: 3px 3px 0 #11111f;
-  font-variant-numeric: tabular-nums;
-}
-.speed-unit { font-size: 12px; font-weight: 900; letter-spacing: 3px; color: #ffe600; text-shadow: 1.5px 1.5px 0 #11111f; }
+#speed-value { font-size: 44px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.speed-unit { font-size: 12px; letter-spacing: 2px; color: #ffd23f; }
 
 #minimap {
-  position: fixed; left: 18px; bottom: 18px; z-index: 10;
-  width: 220px; height: 220px; border-radius: 16px;
-  border: 4px solid #11111f;
-  box-shadow: 7px 7px 0 #11111f;
-  background: #123a5f;
-  transform: rotate(-1.5deg);
+  position: fixed; left: 16px; bottom: 16px; z-index: 10;
+  width: 220px; height: 220px; border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.2);
+  background: #14201a;
 }
 
-#hud-help {
-  right: 18px; top: 18px;
-  background: #4cc9f0; color: #11111f;
-  font-size: 12.5px; font-weight: 700; line-height: 1.55;
-  transform: rotate(1.5deg);
-}
-#hud-help strong { color: #ff2e88; }
+#hud-help { right: 16px; top: 16px; font-size: 12.5px; line-height: 1.55; color: #cfd8d3; }
 
 #loading {
-  left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-2deg);
-  background: #ffd23f; color: #11111f;
-  font-size: 16px; font-weight: 900; padding: 16px 24px;
+  left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-size: 15px; padding: 16px 22px;
 }

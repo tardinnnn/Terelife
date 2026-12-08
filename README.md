@@ -16,8 +16,7 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
   vídeo de referência — queda de ~200 m pro vale de mata, paredão de pedra (Pedra do
   Elefante) à esquerda subindo ~245 m, crista descendo pra bruma à direita, guardrail,
   estátua da Imperatriz Teresa Cristina, placa e quiosques; ao acelerar, a câmera volta
-  pra perseguição. Visual v3 **pop art / banda desenhada inspirado no GTA 6** (cel shading com contornos
-  pretos, paleta saturada, céu pôr-do-sol, halftone Ben-Day, HUD de quadrinhos) sobre
+  pra perseguição. Visual realista: materiais PBR com sombras e tone mapping ACES,
   texturas procedurais (asfalto sinalizado, calçadas,
   fachadas com janelas, telhados), árvores de rua e mata, postes, carros estacionados,
   nuvens e a Serra dos Órgãos ao fundo.
