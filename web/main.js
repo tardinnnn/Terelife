@@ -35,6 +35,17 @@ function toWorld(lon, lat) {
 }
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+// Cel shading (pop art / banda desenhada): gradiente de 4 faixas tipo HQ
+const toonGradient = (() => {
+  const t = new THREE.DataTexture(new Uint8Array([90, 150, 210, 255]), 4, 1, THREE.RedFormat);
+  t.minFilter = t.magFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
+  return t;
+})();
+function toonMat(opts) {
+  const { roughness, metalness, flatShading, ...rest } = opts || {};
+  return new THREE.MeshToonMaterial({ ...rest, gradientMap: toonGradient });
+}
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const sstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -138,10 +149,10 @@ function speckle(ctx, size, count, colors, alpha = 1, maxSize = 2.2) {
 }
 
 const grassTex = makeTexture(512, (ctx, s) => {
-  ctx.fillStyle = '#5d7250'; ctx.fillRect(0, 0, s, s);
+  ctx.fillStyle = '#3aa655'; ctx.fillRect(0, 0, s, s);
   for (let i = 0; i < 380; i++) {
-    ctx.fillStyle = pick(['#677f57', '#546b47', '#71855d', '#4d633f', '#7d8c63']);
-    ctx.globalAlpha = rand(0.10, 0.30);
+    ctx.fillStyle = pick(['#2f8f46', '#57c46b', '#7ed491', '#2b7a3d', '#a7e8bd']);
+    ctx.globalAlpha = rand(0.25, 0.55);
     ctx.beginPath();
     ctx.ellipse(rand(0, s), rand(0, s), rand(5, 26), rand(3, 14), rand(0, 3), 0, 7);
     ctx.fill();
@@ -152,13 +163,13 @@ const grassTex = makeTexture(512, (ctx, s) => {
 
 // Chão urbano: lotes/calcadas/terra batida entre os prédios (não é grama de parque)
 const urbanGroundTex = makeTexture(512, (ctx, s) => {
-  ctx.fillStyle = '#6e7863'; ctx.fillRect(0, 0, s, s);
+  ctx.fillStyle = '#9c8f7d'; ctx.fillRect(0, 0, s, s);
   for (let i = 0; i < 190; i++) {
     ctx.save();
     ctx.translate(rand(0, s), rand(0, s));
     ctx.rotate(rand(0, Math.PI));
-    ctx.fillStyle = pick(['#8b9084', '#7d7466', '#949a8e', '#767f6e', '#847a68']);
-    ctx.globalAlpha = rand(0.16, 0.38);
+    ctx.fillStyle = pick(['#e07a5f', '#81b29a', '#f2cc8f', '#8d99ae', '#c9ada7']);
+    ctx.globalAlpha = rand(0.30, 0.55);
     ctx.fillRect(-rand(14, 70), -rand(8, 34), rand(28, 140), rand(16, 68));
     ctx.restore();
   }
@@ -167,20 +178,20 @@ const urbanGroundTex = makeTexture(512, (ctx, s) => {
 });
 
 const concreteTex = makeTexture(256, (ctx, s) => {
-  ctx.fillStyle = '#9aa09b'; ctx.fillRect(0, 0, s, s);
+  ctx.fillStyle = '#d3d8e2'; ctx.fillRect(0, 0, s, s);
   speckle(ctx, s, 1800, ['#878e89', '#adb3ad', '#7c837e'], 0.7, 2);
-  ctx.strokeStyle = 'rgba(40,44,42,0.4)'; ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(15,18,30,0.65)'; ctx.lineWidth = 5;
   ctx.strokeRect(0, 0, s, s);
   ctx.beginPath(); ctx.moveTo(s / 2, 0); ctx.lineTo(s / 2, s); ctx.stroke();
 });
 
 function asphaltTexture(major) {
   return makeTexture(256, (ctx, s) => {
-    ctx.fillStyle = '#34373b'; ctx.fillRect(0, 0, s, s);
+    ctx.fillStyle = '#2b2d4f'; ctx.fillRect(0, 0, s, s);
     // trilhas de pneu
-    ctx.fillStyle = 'rgba(0,0,0,0.20)';
+    ctx.fillStyle = 'rgba(10,10,25,0.35)';
     ctx.fillRect(52, 0, 30, s); ctx.fillRect(174, 0, 30, s);
-    speckle(ctx, s, 3200, ['#2b2e32', '#43474c', '#555b60', '#23262a'], 0.9, 2);
+    speckle(ctx, s, 3200, ['#23243f', '#3a3d66', '#4a4e7d', '#1c1e33'], 0.9, 2);
     for (let i = 0; i < 12; i++) { // remendos / manchas
       ctx.fillStyle = 'rgba(20,22,25,0.25)';
       ctx.beginPath();
@@ -188,13 +199,13 @@ function asphaltTexture(major) {
       ctx.fill();
     }
     if (major) {
-      ctx.fillStyle = 'rgba(240,240,235,0.75)'; // linhas de borda
-      ctx.fillRect(9, 0, 5, s); ctx.fillRect(s - 14, 0, 5, s);
-      ctx.fillStyle = 'rgba(250,205,60,0.85)'; // faixa central tracejada
-      ctx.fillRect(s / 2 - 3, 6, 6, 78);
+      ctx.fillStyle = 'rgba(255,255,255,0.95)'; // linhas de borda
+      ctx.fillRect(8, 0, 7, s); ctx.fillRect(s - 15, 0, 7, s);
+      ctx.fillStyle = 'rgba(255,210,63,0.98)'; // faixa central tracejada
+      ctx.fillRect(s / 2 - 4, 6, 8, 84);
     } else {
-      ctx.fillStyle = 'rgba(235,235,230,0.35)';
-      ctx.fillRect(s / 2 - 2, 10, 4, 60);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillRect(s / 2 - 3, 10, 7, 66);
     }
   });
 }
@@ -202,9 +213,9 @@ const asphaltMajorTex = asphaltTexture(true);
 const asphaltMinorTex = asphaltTexture(false);
 
 const roofTex = makeTexture(256, (ctx, s) => {
-  ctx.fillStyle = '#b5aca2'; ctx.fillRect(0, 0, s, s);
-  speckle(ctx, s, 1200, ['#a79e93', '#c2bab0', '#9a9186'], 0.8, 2.4);
-  ctx.strokeStyle = 'rgba(30,26,22,0.35)'; ctx.lineWidth = 2;
+  ctx.fillStyle = '#f2f2f2'; ctx.fillRect(0, 0, s, s);
+  speckle(ctx, s, 1200, ['#dcdcdc', '#ffffff', '#c9c9c9'], 0.8, 2.4);
+  ctx.strokeStyle = 'rgba(40,40,60,0.55)'; ctx.lineWidth = 4;
   for (let y = 0; y <= s; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(s, y); ctx.stroke(); }
   ctx.strokeStyle = 'rgba(30,26,22,0.22)';
   for (let row = 0; row < s / 32; row++) {
@@ -216,10 +227,10 @@ const roofTex = makeTexture(256, (ctx, s) => {
 });
 
 const waterTex = makeTexture(256, (ctx, s) => {
-  ctx.fillStyle = '#5f8fc0'; ctx.fillRect(0, 0, s, s);
+  ctx.fillStyle = '#17b6d9'; ctx.fillRect(0, 0, s, s);
   for (let i = 0; i < 70; i++) {
-    ctx.strokeStyle = pick(['rgba(255,255,255,0.35)', 'rgba(160,205,240,0.4)', 'rgba(40,80,130,0.35)']);
-    ctx.lineWidth = rand(1, 3);
+    ctx.strokeStyle = pick(['rgba(255,255,255,0.85)', 'rgba(125,230,255,0.8)', 'rgba(6,110,140,0.55)']);
+    ctx.lineWidth = rand(2, 5);
     const y = rand(0, s);
     ctx.beginPath(); ctx.moveTo(rand(0, s * 0.6), y);
     ctx.quadraticCurveTo(rand(0, s), y + rand(-6, 6), rand(s * 0.4, s), y + rand(-4, 4));
@@ -232,6 +243,13 @@ function facadeTexture({ base, commercial = false, seed = 1 }) {
     let rngSeed = seed * 9973;
     const rnd = () => { rngSeed = (rngSeed * 1103515245 + 12345) & 0x7fffffff; return rngSeed / 0x7fffffff; };
     ctx.fillStyle = base; ctx.fillRect(0, 0, s, s);
+    // pontos Ben-Day sobre a fachada (trama de HQ)
+    ctx.fillStyle = 'rgba(10,10,25,0.08)';
+    for (let dy = 8; dy < s; dy += 16) {
+      for (let dx = ((dy / 16) % 2) * 8 + 8; dx < s; dx += 16) {
+        ctx.beginPath(); ctx.arc(dx, dy, 2.2, 0, 7); ctx.fill();
+      }
+    }
     for (let i = 0; i < 900; i++) {
       ctx.fillStyle = rnd() > 0.5 ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.07)';
       ctx.fillRect(rnd() * s, rnd() * s, rnd() * 3, rnd() * 3);
@@ -243,36 +261,36 @@ function facadeTexture({ base, commercial = false, seed = 1 }) {
     // janelas dos pavimentos superiores: fileiras a cada ~85px
     for (const wy of [18, 100]) {
       for (const wx of [24, 98, 172]) {
-        ctx.fillStyle = rnd() > 0.78 ? '#c9a45c' : '#2e4250';
+        ctx.fillStyle = rnd() > 0.78 ? '#ffd23f' : '#14213d';
         ctx.fillRect(wx, wy, 54, 46);
-        ctx.strokeStyle = 'rgba(15,18,20,0.55)'; ctx.lineWidth = 3; ctx.strokeRect(wx, wy, 54, 46);
+        ctx.strokeStyle = 'rgba(10,10,20,0.92)'; ctx.lineWidth = 6; ctx.strokeRect(wx, wy, 54, 46);
         ctx.fillStyle = 'rgba(255,255,255,0.20)'; ctx.fillRect(wx + 4, wy + 4, 20, 14);
       }
     }
     if (commercial) {
-      ctx.fillStyle = '#3a2f28'; ctx.fillRect(0, 176, s, 20); // faixa da loja
+      ctx.fillStyle = '#ff2e88'; ctx.fillRect(0, 176, s, 20); // faixa da loja
       ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.fillRect(14, 182, 120, 8);
-      ctx.fillStyle = '#2b3d49'; ctx.fillRect(10, 198, s - 20, 58); // vitrine
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      ctx.fillStyle = '#7bdff2'; ctx.fillRect(10, 198, s - 20, 58); // vitrine
+      ctx.fillStyle = 'rgba(10,10,25,0.8)';
       for (let x = 10; x < s - 10; x += 34) ctx.fillRect(x, 198, 10, 58);
     } else {
       for (const wx of [20, 176]) { // janelas do térreo
-        ctx.fillStyle = rnd() > 0.8 ? '#c9a45c' : '#33454f';
+        ctx.fillStyle = rnd() > 0.8 ? '#ffd23f' : '#14213d';
         ctx.fillRect(wx, 202, 52, 40);
-        ctx.strokeStyle = 'rgba(15,18,20,0.55)'; ctx.lineWidth = 3; ctx.strokeRect(wx, 202, 52, 40);
+        ctx.strokeStyle = 'rgba(10,10,20,0.92)'; ctx.lineWidth = 6; ctx.strokeRect(wx, 202, 52, 40);
       }
-      ctx.fillStyle = '#41332a'; ctx.fillRect(108, 196, 40, 60); // porta
+      ctx.fillStyle = '#e63946'; ctx.fillRect(108, 196, 40, 60); // porta
       ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(140, 222, 4, 4);
     }
   });
 }
 const facadeTexes = [
-  facadeTexture({ base: '#cfc3a9', seed: 1 }),
-  facadeTexture({ base: '#b08263', seed: 2 }),
-  facadeTexture({ base: '#d8d8d2', commercial: true, seed: 3 }),
-  facadeTexture({ base: '#a7b0ac', seed: 4 }),
-  facadeTexture({ base: '#c8ad8d', commercial: true, seed: 5 }),
-  facadeTexture({ base: '#cbd3d6', seed: 6 }),
+  facadeTexture({ base: '#ffd23f', seed: 1 }),
+  facadeTexture({ base: '#ff6b6b', seed: 2 }),
+  facadeTexture({ base: '#2ec4b6', commercial: true, seed: 3 }),
+  facadeTexture({ base: '#4cc9f0', seed: 4 }),
+  facadeTexture({ base: '#ff8fab', commercial: true, seed: 5 }),
+  facadeTexture({ base: '#f4f1de', seed: 6 }),
 ];
 
 // --- Cena, céu, luz --------------------------------------------------------
@@ -287,16 +305,16 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc2d9e6, 1200, 16000);
+scene.fog = new THREE.Fog(0xffcf9e, 1200, 16000);
 
 // Céu em gradiente (domo)
 {
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
     uniforms: {
-      top: { value: new THREE.Color(0x4f8fc4) },
-      mid: { value: new THREE.Color(0xa9cce0) },
-      horizon: { value: new THREE.Color(0xe2edf0) },
+      top: { value: new THREE.Color(0x2470c9) },
+      mid: { value: new THREE.Color(0xff7e9d) },
+      horizon: { value: new THREE.Color(0xffd29b) },
     },
     vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: [
@@ -311,7 +329,7 @@ scene.fog = new THREE.Fog(0xc2d9e6, 1200, 16000);
 
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 30000);
 
-const sun = new THREE.DirectionalLight(0xfff1d6, 2.7);
+const sun = new THREE.DirectionalLight(0xffe3b3, 2.3);
 sun.position.set(800, 1200, -500);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -320,20 +338,19 @@ sun.shadow.camera.top = 280; sun.shadow.camera.bottom = -280;
 sun.shadow.camera.far = 3500;
 sun.shadow.bias = -0.0004;
 scene.add(sun); scene.add(sun.target);
-scene.add(new THREE.HemisphereLight(0xbdd8ee, 0x5c6b4d, 0.85));
+scene.add(new THREE.HemisphereLight(0xffd9ec, 0x2e8b57, 0.75));
 
 // Nuvens (sprites suaves derivation)
 const clouds = [];
 {
   const cloudTex = makeTexture(256, (ctx, s) => {
     ctx.clearRect(0, 0, s, s);
-    for (let i = 0; i < 26; i++) {
-      const x = rand(40, s - 40), y = rand(90, 165), r = rand(18, 46);
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,255,255,0.30)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    for (let i = 0; i < 22; i++) {
+      const x = rand(40, s - 40), y = rand(95, 160), rx = rand(22, 54), ry = rx * 0.45;
+      ctx.fillStyle = 'rgba(255,179,200,0.55)';
+      ctx.beginPath(); ctx.ellipse(x, y + 10, rx, ry, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 7); ctx.fill();
     }
   }, { repeat: false });
   for (let i = 0; i < 14; i++) {
@@ -360,7 +377,7 @@ const clouds = [];
     [10500, 0], [1, 0.55], [1.12, 1], [1.3, 0.4], [16500, 0],
   ];
   const positions = [], colors = [];
-  const cLow = new THREE.Color(0x385136), cHigh = new THREE.Color(0x62755d), cRock = new THREE.Color(0x7a7d74);
+  const cLow = new THREE.Color(0x5568a8), cHigh = new THREE.Color(0x8d7bb8), cRock = new THREE.Color(0xb8a6d9);
   const col = new THREE.Color();
   const vert = (a, rowIdx, ridgeR, h) => {
     const [rf, hf] = rows[rowIdx];
@@ -384,7 +401,7 @@ const clouds = [];
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mountains = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
+  const mountains = new THREE.Mesh(geo, toonMat({ vertexColors: true, roughness: 1, flatShading: true }));
   scene.add(mountains);
 }
 
@@ -393,7 +410,7 @@ const clouds = [];
   const farTex = grassTex.clone(); farTex.repeat.set(380, 380); farTex.needsUpdate = true;
   const far = new THREE.Mesh(
     new THREE.CircleGeometry(15000, 48),
-    new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 })
+    toonMat({ map: farTex, roughness: 1 })
   );
   far.rotation.x = -Math.PI / 2; far.position.y = -260; // abaixo do vale do mirante (Baixada ao longe)
   scene.add(far);
@@ -415,7 +432,7 @@ const clouds = [];
   }
   const core = new THREE.Mesh(
     coreGeo,
-    new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 })
+    toonMat({ map: coreTex, roughness: 1 })
   );
   core.receiveShadow = true;
   scene.add(core);
@@ -465,6 +482,7 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12) {
 
 function buildBuildings(features) {
   const facadeGroups = facadeTexes.map(() => ({ pos: [], uv: [] }));
+  const outlinePos = []; // contornos pretos estilo HQ (quinas + topo dos prédios)
   const roof = { pos: [], uv: [], col: [] };
   const ROOF_TINTS = [[0.58, 0.38, 0.31], [0.5, 0.5, 0.53], [0.64, 0.5, 0.4], [0.42, 0.42, 0.45], [0.55, 0.44, 0.35]];
   const push = (arr, x, y, z, u, v) => { arr.pos.push(x, y, z); arr.uv.push(u, v); };
@@ -505,6 +523,8 @@ function buildBuildings(features) {
       const u0 = cum / 9, u1 = (cum + L) / 9, v1 = h / 9;
       push(G, a.x, baseY, a.y, u0, 0); push(G, b.x, baseY, b.y, u1, 0); push(G, b.x, baseY + h, b.y, u1, v1);
       push(G, a.x, baseY, a.y, u0, 0); push(G, b.x, baseY + h, b.y, u1, v1); push(G, a.x, baseY + h, a.y, u0, v1);
+      outlinePos.push(a.x, baseY + h, a.y, b.x, baseY + h, b.y);
+      outlinePos.push(a.x, baseY, a.y, a.x, baseY + h, a.y);
       cum += L;
     }
 
@@ -551,17 +571,22 @@ function buildBuildings(features) {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(G.pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(G.uv, 2));
     geo.computeVertexNormals();
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: facadeTexes[i], roughness: 0.92, side: THREE.DoubleSide }));
+    const m = new THREE.Mesh(geo, toonMat({ map: facadeTexes[i], roughness: 0.92, side: THREE.DoubleSide }));
     m.castShadow = true; m.receiveShadow = true;
     meshes.push(m);
   });
+  if (outlinePos.length) {
+    const og = new THREE.BufferGeometry();
+    og.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
+    meshes.push(new THREE.LineSegments(og, new THREE.LineBasicMaterial({ color: 0x12121e, transparent: true, opacity: 0.75 })));
+  }
   {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(roof.pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(roof.uv, 2));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(roof.col, 3));
     geo.computeVertexNormals();
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: roofTex, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }));
+    const m = new THREE.Mesh(geo, toonMat({ map: roofTex, vertexColors: true, roughness: 0.95, side: THREE.DoubleSide }));
     m.castShadow = true; m.receiveShadow = true;
     meshes.push(m);
   }
@@ -612,9 +637,9 @@ function buildParkedCars() {
     wg.rotateZ(Math.PI / 2); wg.translate(x, 0.33, z);
     wheelGeos.push(wg);
   }
-  const body = new THREE.InstancedMesh(bodyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.5, roughness: 0.4 }), mats.length);
-  const cabin = new THREE.InstancedMesh(cabinGeo, new THREE.MeshStandardMaterial({ color: 0x18222c, metalness: 0.3, roughness: 0.2 }), mats.length);
-  const wheels = new THREE.InstancedMesh(mergeGeometries(wheelGeos), new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.95 }), mats.length);
+  const body = new THREE.InstancedMesh(bodyGeo, toonMat({ color: 0xffffff, metalness: 0.5, roughness: 0.4 }), mats.length);
+  const cabin = new THREE.InstancedMesh(cabinGeo, toonMat({ color: 0x18222c, metalness: 0.3, roughness: 0.2 }), mats.length);
+  const wheels = new THREE.InstancedMesh(mergeGeometries(wheelGeos), toonMat({ color: 0x141416, roughness: 0.95 }), mats.length);
   mats.forEach((it, i) => {
     body.setMatrixAt(i, it.m); cabin.setMatrixAt(i, it.m); wheels.setMatrixAt(i, it.m);
     body.setColorAt(i, new THREE.Color(it.color));
@@ -649,8 +674,8 @@ function buildVegetation() {
   if (!mats.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
   const canopyGeo = new THREE.IcosahedronGeometry(1.7, 1); canopyGeo.scale(1, 1.3, 1); canopyGeo.translate(0, 3.5, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }), mats.length);
-  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
+  const trunks = new THREE.InstancedMesh(trunkGeo, toonMat({ color: 0x5a4632, roughness: 1 }), mats.length);
+  const canopies = new THREE.InstancedMesh(canopyGeo, toonMat({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
   const greens = [0x4a6b3c, 0x55794a, 0x3f6134, 0x63824c, 0x4d7042];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
@@ -689,9 +714,9 @@ function buildLamps() {
   const armGeo = new THREE.BoxGeometry(2.2, 0.09, 0.09); armGeo.translate(1.05, 5.5, 0);
   const headGeo = new THREE.BoxGeometry(0.6, 0.13, 0.26); headGeo.translate(2.05, 5.42, 0);
   const n = Math.min(spots.length, 1400);
-  const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: 0x6d7276, metalness: 0.6, roughness: 0.5 }), n);
+  const poles = new THREE.InstancedMesh(poleGeo, toonMat({ color: 0x6d7276, metalness: 0.6, roughness: 0.5 }), n);
   const arms = new THREE.InstancedMesh(armGeo, poles.material, n);
-  const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshStandardMaterial({ color: 0x8a8f8a, emissive: 0xffedb5, emissiveIntensity: 0.35 }), n);
+  const heads = new THREE.InstancedMesh(headGeo, toonMat({ color: 0x8a8f8a, emissive: 0xffedb5, emissiveIntensity: 0.35 }), n);
   for (let i = 0; i < n; i++) {
     const s = spots[i];
     const yaw = Math.atan2(-s.pz, s.px); // +x local -> perpendicular da rua
@@ -707,14 +732,20 @@ function buildLamps() {
 
 function buildCar() {
   const car = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: 0xb81f14, metalness: 0.6, roughness: 0.32 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x14202c, metalness: 0.4, roughness: 0.12 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x151517, roughness: 0.9 });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced2, metalness: 0.85, roughness: 0.3 });
+  const paint = toonMat({ color: 0xff4757, metalness: 0.6, roughness: 0.32 });
+  const glass = toonMat({ color: 0x48cae4, metalness: 0.4, roughness: 0.12 });
+  const dark = toonMat({ color: 0x151517, roughness: 0.9 });
+  const chrome = toonMat({ color: 0xc9ced2, metalness: 0.85, roughness: 0.3 });
 
   const add = (geo, mat, x, y, z, parent = car) => {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z); m.castShadow = true;
+    if (geo.type === 'BoxGeometry') { // contorno preto de HQ nas caixas do carro
+      m.add(new THREE.LineSegments(
+        new THREE.EdgesGeometry(geo, 30),
+        new THREE.LineBasicMaterial({ color: 0x12121e })
+      ));
+    }
     parent.add(m); return m;
   };
   add(new THREE.BoxGeometry(1.8, 0.34, 4.35), dark, 0, 0.42, 0);              // saia/preto baixo
@@ -730,9 +761,9 @@ function buildCar() {
   add(new THREE.BoxGeometry(1.5, 0.22, 0.1), dark, 0, 0.68, -2.16);             // grade
   add(new THREE.BoxGeometry(1.84, 0.2, 0.18), dark, 0, 0.48, -2.18);            // para-choque D
   add(new THREE.BoxGeometry(1.84, 0.2, 0.18), dark, 0, 0.48, 2.18);             // para-choque T
-  add(new THREE.BoxGeometry(0.42, 0.13, 0.05), new THREE.MeshStandardMaterial({ color: 0xf5f5f0, roughness: 0.4 }), 0, 0.62, 2.2); // placa
-  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff6c9, emissive: 0xffedb0, emissiveIntensity: 1.8 });
-  const tailMat = new THREE.MeshStandardMaterial({ color: 0x7a0f0f, emissive: 0xb01010, emissiveIntensity: 0.9 });
+  add(new THREE.BoxGeometry(0.42, 0.13, 0.05), toonMat({ color: 0xf5f5f0, roughness: 0.4 }), 0, 0.62, 2.2); // placa
+  const headMat = toonMat({ color: 0xfff6c9, emissive: 0xffedb0, emissiveIntensity: 1.8 });
+  const tailMat = toonMat({ color: 0x7a0f0f, emissive: 0xb01010, emissiveIntensity: 0.9 });
   for (const sx of [-0.62, 0.62]) {
     add(new THREE.BoxGeometry(0.36, 0.15, 0.06), headMat, sx, 0.78, -2.16);
     add(new THREE.BoxGeometry(0.38, 0.13, 0.06), tailMat, sx, 0.78, 2.16);
@@ -765,9 +796,9 @@ function buildMiranteTerrain() {
     speckle(ctx, s, 2600, ['#c4c4c4', '#ececec', '#b5b5b5', '#cfd4c8'], 0.7, 2.6);
   });
   const C = {
-    gravel: new THREE.Color(0x8d8578), forest: new THREE.Color(0x39502e),
-    forestLight: new THREE.Color(0x4d663d), rock: new THREE.Color(0x6b5d52),
-    rockLight: new THREE.Color(0x7d7468), scrub: new THREE.Color(0x66704f),
+    gravel: new THREE.Color(0xf4d58d), forest: new THREE.Color(0x2e7d32),
+    forestLight: new THREE.Color(0x43aa5b), rock: new THREE.Color(0xb5654d),
+    rockLight: new THREE.Color(0xe0a458), scrub: new THREE.Color(0x81b29a),
   };
   const positions = [], uvs = [], colors = [], indices = [];
   const col = new THREE.Color();
@@ -801,7 +832,7 @@ function buildMiranteTerrain() {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: noiseTex, vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
+  const mesh = new THREE.Mesh(geo, toonMat({ map: noiseTex, vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
   mesh.receiveShadow = true;
   mesh.castShadow = false;
   scene.add(mesh);
@@ -824,8 +855,8 @@ function buildMiranteForest() {
   if (!mats.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
   const canopyGeo = new THREE.IcosahedronGeometry(1.8, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.8, 0);
-  const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
-  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
+  const trunks = new THREE.InstancedMesh(trunkGeo, toonMat({ color: 0x53402c, roughness: 1 }), mats.length);
+  const canopies = new THREE.InstancedMesh(canopyGeo, toonMat({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
   const greens = [0x3d5c33, 0x4a6b3c, 0x36512e, 0x55794a, 0x43643a];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
@@ -842,7 +873,7 @@ function buildMiranteForest() {
 function buildMiranteStructures() {
   const group = new THREE.Group();
   scene.add(group);
-  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa0a3, metalness: 0.7, roughness: 0.45 });
+  const steel = toonMat({ color: 0x9aa0a3, metalness: 0.7, roughness: 0.45 });
   const yawAlong = Math.atan2(-MIRANTE.uz, MIRANTE.ux);
   const yawView = yawOf(MIRANTE.vx, MIRANTE.vz);
   const yawRoad = yawOf(-MIRANTE.vx, -MIRANTE.vz);
@@ -874,9 +905,9 @@ function buildMiranteStructures() {
     const statue = new THREE.Group();
     statue.position.copy(mirantePt(6, 44));
     statue.rotation.y = yawView;
-    const marble = new THREE.MeshStandardMaterial({ color: 0xded7ca, roughness: 0.55 });
-    const gold = new THREE.MeshStandardMaterial({ color: 0xc9a45c, metalness: 0.7, roughness: 0.35 });
-    const concrete = new THREE.MeshStandardMaterial({ color: 0x8f8c84, roughness: 0.95 });
+    const marble = toonMat({ color: 0xded7ca, roughness: 0.55 });
+    const gold = toonMat({ color: 0xc9a45c, metalness: 0.7, roughness: 0.35 });
+    const concrete = toonMat({ color: 0x8f8c84, roughness: 0.95 });
     const add = (geo, mat, x, y, z) => {
       const m = new THREE.Mesh(geo, mat);
       m.position.set(x, y, z); m.castShadow = true;
@@ -897,8 +928,8 @@ function buildMiranteStructures() {
     const sign = new THREE.Group();
     sign.position.copy(mirantePt(-34, 16));
     sign.rotation.y = yawRoad;
-    const wood = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.95 });
-    const darkWood = new THREE.MeshStandardMaterial({ color: 0x4a3826, roughness: 0.95 });
+    const wood = toonMat({ color: 0x5a4632, roughness: 0.95 });
+    const darkWood = toonMat({ color: 0x4a3826, roughness: 0.95 });
     for (const sx of [-1.25, 1.25]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.3, 0.14), wood);
       post.position.set(sx, 1.15, 0); post.castShadow = true;
@@ -918,7 +949,7 @@ function buildMiranteStructures() {
     sctx.fillText('BR-116 • Km 92', 512, 192);
     const signTex = new THREE.CanvasTexture(sc);
     signTex.colorSpace = THREE.SRGBColorSpace;
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(3.15, 0.8), new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.9 }));
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(3.15, 0.8), toonMat({ map: signTex, roughness: 0.9 }));
     face.rotation.y = Math.PI;
     face.position.set(0, 1.95, -0.05);
     sign.add(face);
@@ -928,7 +959,7 @@ function buildMiranteStructures() {
   // quiosques de comida ao longo do acesso
   {
     const awnings = [0xb8322a, 0x2e7d46, 0xd9a426];
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc4, roughness: 0.9 });
+    const wallMat = toonMat({ color: 0xe6dcc4, roughness: 0.9 });
     [58, 74, 90].forEach((a, i) => {
       const k = new THREE.Group();
       k.position.copy(mirantePt(a, 15));
@@ -939,10 +970,10 @@ function buildMiranteStructures() {
         k.add(m); return m;
       };
       add(new THREE.BoxGeometry(3.4, 2.5, 2.6), wallMat, 0, 1.25, 0);
-      const awn = add(new THREE.BoxGeometry(3.9, 0.08, 1.6), new THREE.MeshStandardMaterial({ color: awnings[i], roughness: 0.8 }), 0, 2.72, -1.7);
+      const awn = add(new THREE.BoxGeometry(3.9, 0.08, 1.6), toonMat({ color: awnings[i], roughness: 0.8 }), 0, 2.72, -1.7);
       awn.rotation.x = -0.35;
-      add(new THREE.BoxGeometry(3.4, 0.9, 0.5), new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.95 }), 0, 0.45, -1.5);
-      add(new THREE.BoxGeometry(1.7, 0.42, 0.06), new THREE.MeshStandardMaterial({ color: awnings[i], roughness: 0.8 }), 0, 2.25, -1.32);
+      add(new THREE.BoxGeometry(3.4, 0.9, 0.5), toonMat({ color: 0x6b4f35, roughness: 0.95 }), 0, 0.45, -1.5);
+      add(new THREE.BoxGeometry(1.7, 0.42, 0.06), toonMat({ color: awnings[i], roughness: 0.8 }), 0, 2.25, -1.32);
       group.add(k);
     });
   }
@@ -952,8 +983,8 @@ function buildDedo() {
   const base = toWorld(-42.955, -22.397);
   const g = new THREE.Group();
   g.position.set(base.x, 0, base.z);
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x71695f, roughness: 1, flatShading: true });
-  const forestMat = new THREE.MeshStandardMaterial({ color: 0x3d5238, roughness: 1, flatShading: true });
+  const rockMat = toonMat({ color: 0x71695f, roughness: 1, flatShading: true });
+  const forestMat = toonMat({ color: 0x3d5238, roughness: 1, flatShading: true });
   const jitter = (geo, amt) => {
     const pa = geo.attributes.position;
     for (let i = 0; i < pa.count; i++) {
@@ -1034,6 +1065,19 @@ function computeMiranteFrame() {
 }
 
 function findSpawn() {
+  if (!spawnView) { // ?centro: nasce na Av. Lúcio Meira x Rua Duque de Caxias
+    const target = toWorld(-42.9683, -22.41215);
+    let best = null;
+    for (const f of roadFeatures) {
+      if (PATHS.includes(f.properties.highway)) continue;
+      const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
+      for (let i = 0; i < pts.length - 1; i++) {
+        const r = closestOnSegment(target.x, target.z, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
+        if (!best || r.dist < best.dist) best = { ...r, ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z };
+      }
+    }
+    return { x: best.x, z: best.z, heading: Math.atan2(best.bx - best.ax, -(best.bz - best.az)) };
+  }
   // Carro estacionado no terraço do mirante, de frente para o vale (como no vídeo)
   const x = MIRANTE.x + MIRANTE.vx * 34 - MIRANTE.ux * 6;
   const z = MIRANTE.z + MIRANTE.vz * 34 - MIRANTE.uz * 6;
@@ -1057,9 +1101,9 @@ function renderMinimapBase() {
   minimapBase = document.createElement('canvas');
   minimapBase.width = minimapBase.height = 440;
   const c = minimapBase.getContext('2d');
-  c.fillStyle = '#14201a'; c.fillRect(0, 0, 440, 440);
+  c.fillStyle = '#123a5f'; c.fillRect(0, 0, 440, 440);
   const scale = 440 / (WORLD_HALF * 2);
-  c.strokeStyle = 'rgba(200,215,200,0.55)'; c.lineWidth = 1.4;
+  c.strokeStyle = 'rgba(255,255,255,0.72)'; c.lineWidth = 1.7;
   c.beginPath();
   for (const [ax, az, bx, bz] of minimapSegments) {
     c.moveTo((ax + WORLD_HALF) * scale, (az + WORLD_HALF) * scale);
@@ -1076,7 +1120,7 @@ function drawMinimap(st) {
   const fx = Math.sin(st.heading), fz = -Math.cos(st.heading);
   mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
   mmCtx.beginPath(); mmCtx.moveTo(px, pz); mmCtx.lineTo(px + fx * 12, pz + fz * 12); mmCtx.stroke();
-  mmCtx.fillStyle = '#ffd23f';
+  mmCtx.fillStyle = '#ff2e88';
   mmCtx.beginPath(); mmCtx.arc(px, pz, 4, 0, Math.PI * 2); mmCtx.fill();
   mmCtx.fillStyle = 'rgba(255,255,255,0.85)'; mmCtx.font = 'bold 13px sans-serif';
   mmCtx.fillText('N', 8, 18);
@@ -1085,7 +1129,7 @@ function drawMinimap(st) {
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
 let carState = null, car = null, cameraMode = 0;
-let spawnView = true; // câmera começa na borda do terraço, enquadrando o vale como no vídeo
+let spawnView = !new URLSearchParams(location.search).has('centro'); // borda do terraço; com ?centro, nasce no Centro
 
 async function init() {
   const [roadsJson, buildingsJson, waterJson] = await Promise.all([
@@ -1103,7 +1147,7 @@ async function init() {
   // calçadas (faixa de concreto sob o asfalto)
   const sidewalks = new THREE.Mesh(
     buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, (x, z) => heightAt(x, z) + 0.09, 1 / 6),
-    new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.95, side: THREE.DoubleSide })
+    toonMat({ map: concreteTex, roughness: 0.95, side: THREE.DoubleSide })
   );
   sidewalks.receiveShadow = true;
   scene.add(sidewalks);
@@ -1111,7 +1155,7 @@ async function init() {
   const asphalt = (pred, tex, tint) => {
     const m = new THREE.Mesh(
       buildRibbons(byClass(pred), widthOf, (x, z) => heightAt(x, z) + 0.12, 1 / 12),
-      new THREE.MeshStandardMaterial({ map: tex, color: tint, roughness: 0.94, side: THREE.DoubleSide })
+      toonMat({ map: tex, color: tint, roughness: 0.94, side: THREE.DoubleSide })
     );
     m.receiveShadow = true;
     return m;
@@ -1130,7 +1174,7 @@ async function init() {
   });
   const water = new THREE.Mesh(
     buildRibbons(waterFeatures, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
-    new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
+    toonMat({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
   );
   scene.add(water);
 
@@ -1150,8 +1194,13 @@ async function init() {
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, 0, carState.z);
-  const edgeCam = mirantePt(-14, 58, 1.8);
-  camPos.set(edgeCam.x, edgeCam.y, edgeCam.z);
+  if (spawnView) {
+    const edgeCam = mirantePt(-14, 58, 1.8);
+    camPos.set(edgeCam.x, edgeCam.y, edgeCam.z);
+  } else {
+    const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+    camPos.set(carState.x - fx * 9.5, heightAt(carState.x, carState.z) + 4.2, carState.z - fz * 9.5);
+  }
 
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] ${roadFeatures.length} vias, ${buildingsJson.features.length} prédios`);
