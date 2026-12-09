@@ -19,8 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "raw" / "overpass_slice.json"
 TILE_DIR = ROOT / "data" / "raw" / "tiles"
 
-# Recorte do slice inicial: Centro, Alto, Várzea, Agriões e entorno (S, W, N, E)
-BBOX = (-22.48, -43.04, -22.34, -42.90)
+# Recorte do município inteiro de Teresópolis + margem (S, W, N, E)
+BBOX = (-22.75, -43.25, -22.25, -42.70)
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) teresopolis-openworld/0.1",
@@ -41,6 +41,8 @@ QUERY_TEMPLATE = """
   node["leisure"]({s},{w},{n},{e});
   way["waterway"]({s},{w},{n},{e});
   way["natural"="water"]({s},{w},{n},{e});
+  node["place"]({s},{w},{n},{e});
+  relation["boundary"="administrative"]["admin_level"~"^(8|9|10)$"]({s},{w},{n},{e});
 );
 out geom;
 """
@@ -60,39 +62,51 @@ def fetch_tile(s, w, n, e) -> dict:
     last_err = None
     bbox = f"{w},{s},{e},{n}"
     osm_url = f"https://api.openstreetmap.org/api/0.6/map?bbox={bbox}"
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             print(f"[fetch] OSM API tile S{s} W{w} N{n} E{e} (tentativa {attempt + 1})", flush=True)
             return get_json(osm_url)
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            try:
+                body = exc.read().decode("utf-8", "replace")[:160]
+            except Exception:
+                body = ""
+            print(f"[fetch] falhou HTTP {exc.code}: {body}", file=sys.stderr, flush=True)
+            if exc.code == 400:
+                break  # limite de 50k nós: retry não resolve, vai pro fallback
+            time.sleep(6 * (attempt + 1))
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             print(f"[fetch] falhou: {exc}", file=sys.stderr, flush=True)
-            time.sleep(4 * (attempt + 1))
+            time.sleep(6 * (attempt + 1))
 
     query = QUERY_TEMPLATE.format(s=s, w=w, n=n, e=e)
     fallback_url = OVERPASS_FALLBACK + "?" + urllib.parse.urlencode({"data": query})
-    for attempt in range(2):
+    for attempt in range(6):
         try:
             print(f"[fetch] fallback Overpass mail.ru (tentativa {attempt + 1})", flush=True)
             return get_json(fallback_url, timeout=300)
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             print(f"[fetch] falhou: {exc}", file=sys.stderr, flush=True)
-            time.sleep(4 * (attempt + 1))
+            time.sleep(10 * (attempt + 1))
     raise RuntimeError(f"Tile ({s},{w},{n},{e}) falhou em todas as fontes: {last_err}")
 
 
 def tiles():
     s, w, n, e = BBOX
-    mid_lat = (s + n) / 2
-    mid_lon = (w + e) / 2
     ov = 0.004  # overlap em graus pra não perder elemento na emenda
-    boxes = [
-        (s, w, mid_lat + ov, mid_lon + ov),
-        (s, mid_lon - ov, mid_lat + ov, e),
-        (mid_lat - ov, w, n, mid_lon + ov),
-        (mid_lat - ov, mid_lon - ov, n, e),
-    ]
+    lat_edges = [s + (n - s) * i / 3 for i in range(4)]
+    lon_edges = [w + (e - w) * j / 3 for j in range(4)]
+    boxes = []
+    for r in range(3):
+        for c in range(3):
+            ts = lat_edges[r] - (ov if r > 0 else 0)
+            tn = lat_edges[r + 1] + (ov if r < 2 else 0)
+            tw = lon_edges[c] - (ov if c > 0 else 0)
+            te = lon_edges[c + 1] + (ov if c < 2 else 0)
+            boxes.append((ts, tw, tn, te))
     yield from enumerate(boxes)
 
 

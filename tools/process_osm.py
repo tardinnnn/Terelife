@@ -23,7 +23,7 @@ WEBDATA = ROOT / "web" / "data"
 REPORTS = ROOT / "reports"
 
 # Núcleo do protótipo web (S, W, N, E) — Centro/Alto/Várzea
-CORE_BBOX = (-22.485, -43.03, -22.385, -42.935)
+CORE_BBOX = (-22.75, -43.25, -22.25, -42.70)
 
 DEFAULT_BUILDING_HEIGHT = 3.2  # metros por pavimento quando não há tag
 

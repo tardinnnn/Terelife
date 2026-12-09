@@ -24,9 +24,9 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
   nuvens e a Serra dos Órgãos ao fundo.
 
 ### Números do recorte (conferidos)
-- 105.173 elementos OSM · 3.245 vias · **890,7 km** de ruas/estradas · 471 POIs nomeados
-- Prédios no OSM: só **951** no recorte inteiro (cobertura esparsa — ver roadmap)
-- Estabelecimentos: **5.197** unificados (OSM + Overture Places, dedupe nome+30 m, encaixe no prédio) — marcadores por categoria clicáveis no jogo (`tools/merge_places.py`, relatório em `reports/estabelecimentos.md`)
+- Município inteiro (bbox -22,75..-22,25 / -43,25..-42,70): 161.420 elementos OSM · 28.002 vias · **79.085 prédios** · 1.862 POIs nomeados
+- Estabelecimentos: **25.626** unificados (OSM + Overture Places, dedupe nome+30 m, encaixe no prédio) — marcadores por categoria clicáveis no jogo (`tools/merge_places.py`, relatório em `reports/estabelecimentos.md`)
+- Bairros da lista oficial: **43/70** com ponto/etiqueta (39 OSM + GeoNames); os 27 restantes são microtopônimos sem registro em OSM/GeoNames (território coberto pelos dados; auditoria em `reports/bairros.md`)
 
 Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-centro.svg`.
 

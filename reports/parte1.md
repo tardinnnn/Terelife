@@ -1,51 +1,57 @@
 # Teresópolis Open World — Relatório Parte 1 (dados OSM)
 
-- Elementos brutos do Overpass: 105173
-- Vias: 3245 (890.7 km no recorte)
-- Vias nomeadas (nome ou ref): 1371 (42%)
-- Prédios: 951
-- POIs nomeados: 493
-- Água (rios/lagos): 99
+- Elementos brutos do Overpass: 161420
+- Vias: 28002 (9252.4 km no recorte)
+- Vias nomeadas (nome ou ref): 12903 (46%)
+- Prédios: 79085
+- POIs nomeados: 1862
+- Água (rios/lagos): 1096
 
 ## Classes de via
 
-- `residential`: 1860
-- `service`: 482
-- `path`: 159
-- `tertiary`: 153
-- `living_street`: 128
-- `unclassified`: 91
-- `secondary`: 87
-- `primary`: 80
-- `trunk`: 75
-- `footway`: 58
-- `track`: 22
-- `trunk_link`: 17
-- `pedestrian`: 10
-- `secondary_link`: 8
-- `steps`: 7
-- `primary_link`: 5
-- `construction`: 1
-- `tertiary_link`: 1
-- `bridleway`: 1
+- `residential`: 15989
+- `service`: 3826
+- `unclassified`: 2148
+- `tertiary`: 1096
+- `path`: 926
+- `footway`: 857
+- `secondary`: 549
+- `track`: 447
+- `primary`: 429
+- `motorway`: 411
+- `living_street`: 345
+- `motorway_link`: 263
+- `trunk`: 220
+- `steps`: 165
+- `primary_link`: 60
+- `secondary_link`: 49
+- `construction`: 49
+- `tertiary_link`: 42
+- `trunk_link`: 38
+- `pedestrian`: 33
+- `cycleway`: 21
+- `proposed`: 13
+- `raceway`: 12
+- `bridleway`: 10
+- `services`: 4
 
 ## Ruas mais longas no recorte (nome/ref × km)
 
-- Rodovia Santos Dumont: 19.7 km
-- Rodovia Doutor Rogério de Moura Estevão: 10.4 km
-- Estrada Philúvio Cerqueira Rodrigues: 9.3 km
-- Estrada Rincão do Vovô: 7.4 km
-- Estrada de Santa Rita: 6.4 km
-- Rodovia Santos Dumont -BR-116: 6.2 km
-- Rua Lupicínio Rodrigues: 5.3 km
-- Estrada Francisco Smolka: 4.1 km
-- Estrada Isaias Vidal: 3.7 km
-- Avenida Presidente Roosevelt: 3.5 km
-- Trilha de acesso a Pedra Três Marias: 3.4 km
-- Rua Tenente Luís Meireles: 3.3 km
-- Estrada Prata dos Aredes: 3.1 km
-- Trilha de acesso ao Serrote via Cadetes: 3.0 km
-- Avenida Mário Freire Marcello: 3.0 km
+- Rodovia Washington Luiz: 116.4 km
+- Rodovia Santos Dumont: 115.8 km
+- Arco Rodoviário Engenheiro Leonel de Moura Brizola: 66.5 km
+- Estrada do Comperj: 62.9 km
+- Estrada União e Indústria: 40.3 km
+- Rodovia Engenheiro Fernando Mac Dowell: 35.6 km
+- RJ-130: 33.5 km
+- Estrada Philúvio Cerqueira Rodrigues: 30.0 km
+- Rodovia Presidente João Goulart: 27.9 km
+- Rodovia Governador Mário Covas: 27.3 km
+- Rua B: 24.5 km
+- Rua A: 22.8 km
+- Rua C: 18.0 km
+- Avenida Automóvel Clube: 17.3 km
+- RJ-123: 16.6 km
 
 ## Limitações conhecidas desta parte
 

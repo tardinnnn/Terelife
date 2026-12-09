@@ -175,7 +175,10 @@ function demHeightAt(x, z) {
 function heightAt(x, z) {
   const auth = authoredHeightAt(x, z);
   const dem = demHeightAt(x, z);
-  if (dem === null) return auth;
+  if (dem === null) {
+    const far = demFarHeightAt(x, z);
+    return far === null ? auth : far;
+  }
   const { along, across } = miranteLocal(x, z);
   const R = MIRANTE_RECT;
   const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
@@ -920,6 +923,72 @@ function buildLamps() {
   scene.add(poles, arms, heads);
 }
 
+// Prédios distantes: caixas instanciadas (parede + telhado) — o município inteiro tem ~79 mil
+function buildSimpleBuildings(features) {
+  if (!features.length) return;
+  const wallGeo = new THREE.BoxGeometry(1, 1, 1); wallGeo.translate(0, 0.5, 0);
+  const roofGeo = new THREE.BoxGeometry(1, 1, 1); roofGeo.translate(0, 0.5, 0);
+  const walls = new THREE.InstancedMesh(wallGeo, new THREE.MeshStandardMaterial({ roughness: 0.95 }), features.length);
+  const roofs = new THREE.InstancedMesh(roofGeo, new THREE.MeshStandardMaterial({ roughness: 0.95 }), features.length);
+  const WALL_COLORS = [0xd8cfc0, 0xcbb59d, 0xb5c0c8, 0xe2d7c3, 0xc4b098, 0xd0d8ce];
+  const ROOF_COLORS = [0x9a4a38, 0x6e6259, 0x7d7468, 0x8a5a44];
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3();
+  features.forEach((f, i) => {
+    const ring = f.geometry.coordinates[0];
+    let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+    for (const [lon, lat] of ring) {
+      if (lon < minLon) minLon = lon;
+      if (lon > maxLon) maxLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+    }
+    const c = toWorld((minLon + maxLon) / 2, (minLat + maxLat) / 2);
+    const bw = Math.max(2, (maxLon - minLon) * METERS_PER_DEG_LON);
+    const bd = Math.max(2, (maxLat - minLat) * METERS_PER_DEG_LAT);
+    const h = Math.max(2.6, f.properties.height_m || 4);
+    const y = terrainHeight(c.x, c.z);
+    pos.set(c.x, y, c.z); scl.set(bw, h * 0.92, bd);
+    walls.setMatrixAt(i, m4.compose(pos, q, scl));
+    walls.setColorAt(i, new THREE.Color(WALL_COLORS[i % WALL_COLORS.length]));
+    pos.set(c.x, y + h * 0.92, c.z); scl.set(bw * 1.06, Math.max(0.6, h * 0.16), bd * 1.06);
+    roofs.setMatrixAt(i, m4.compose(pos, q, scl));
+    roofs.setColorAt(i, new THREE.Color(ROOF_COLORS[i % ROOF_COLORS.length]));
+  });
+  walls.instanceMatrix.needsUpdate = true;
+  roofs.instanceMatrix.needsUpdate = true;
+  if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
+  if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+  walls.receiveShadow = roofs.receiveShadow = true;
+  scene.add(walls, roofs);
+}
+
+// Etiquetas dos bairros (GeoNames, só os da lista oficial)
+function buildLocalityLabels(features) {
+  for (const f of features) {
+    if (!f.properties.on_list) continue;
+    const [lon, lat] = f.geometry.coordinates;
+    const w = toWorld(lon, lat);
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 112;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = 'rgba(8,12,16,0.78)';
+    ctx.beginPath(); ctx.roundRect(6, 14, 500, 84, 22); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,210,63,0.9)'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 44px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(f.properties.list_name || f.properties.name, 256, 58, 480);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, opacity: 0.92 }));
+    sp.scale.set(34, 7.5, 1);
+    sp.position.set(w.x, terrainHeight(w.x, w.z) + 22, w.z);
+    sp.renderOrder = 20;
+    scene.add(sp);
+  }
+}
+
 // Estabelecimentos (OSM + Overture fundidos): pontos coloridos por categoria, clicáveis
 const PLACE_COLORS = {
   'Padaria': 0xf4a261, 'Farmácia': 0x2ec4b6, 'Banco': 0x4cc9f0, 'Mercado': 0xffd23f,
@@ -1050,7 +1119,7 @@ function buildFarTerrain() {
   for (let i = 0; i < pa.count; i++) {
     const wx = pa.getX(i) + center.x, wz = pa.getZ(i) + center.z;
     const h = demFarHeightAt(wx, wz);
-    let y = (h === null ? -900 : h) - 1.5;
+    let y = (h === null ? -900 : h) - 0.3;
     if (DEM) {
       // o anel distante não pode existir onde o DEM fino já cobre: afunda 200 m
       // dentro da área fina (transição sstep de 400 m a partir da borda)
@@ -1474,11 +1543,12 @@ let carState = null, car = null, cameraMode = 0;
 let spawnView = !new URLSearchParams(location.search).has('centro'); // borda do terraço; com ?centro, nasce no Centro
 
 async function init() {
-  const [roadsJson, buildingsJson, waterJson, placesJson] = await Promise.all([
+  const [roadsJson, buildingsJson, waterJson, placesJson, localitiesJson] = await Promise.all([
     fetch('./data/roads_core.geojson').then((r) => r.json()),
     fetch('./data/buildings_core.geojson').then((r) => r.json()),
     fetch('./data/water_core.geojson').then((r) => r.json()),
     fetch('./data/places_core.geojson').then((r) => r.json()).catch(() => ({ features: [] })),
+    fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] })),
   ]);
   roadFeatures = roadsJson.features;
   await loadDEM();
@@ -1549,8 +1619,19 @@ async function init() {
   );
   scene.add(water);
 
-  for (const m of buildBuildings(buildingsJson.features)) scene.add(m);
+  const detailedB = [], simpleB = [];
+  for (const f of buildingsJson.features) {
+    const ring = f.geometry.coordinates[0];
+    const lon = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+    const lat = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+    const w = toWorld(lon, lat);
+    (Math.hypot(w.x, w.z) < 3200 ? detailedB : simpleB).push(f);
+  }
+  for (const m of buildBuildings(detailedB)) scene.add(m);
+  buildSimpleBuildings(simpleB);
+  console.log(`[predios] detalhados ${detailedB.length} + instanciados ${simpleB.length}`);
   buildPlacesMarkers(placesJson.features || []);
+  buildLocalityLabels(localitiesJson.features || []);
 
   buildFarTerrain();
   buildMiranteTerrain();
@@ -1667,8 +1748,8 @@ function step(dt) {
   const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
   carState.x += fx * carState.speed * dt;
   carState.z += fz * carState.speed * dt;
-  carState.x = THREE.MathUtils.clamp(carState.x, -WORLD_HALF, WORLD_HALF);
-  carState.z = THREE.MathUtils.clamp(carState.z, -WORLD_HALF, WORLD_HALF);
+  carState.x = THREE.MathUtils.clamp(carState.x, -16000, 16000);
+  carState.z = THREE.MathUtils.clamp(carState.z, -16000, 16000);
 
   const carY = roadHeightAt(carState.x, carState.z);
   const hF = roadHeightAt(carState.x + fx * 1.45, carState.z + fz * 1.45);

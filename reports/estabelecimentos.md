@@ -1,59 +1,59 @@
 # Estabelecimentos — fontes e merge
 
-- OSM (nomeados): 493
-- Overture Places no recorte: 5727 (descartados por confidence < 0.3: 798)
-- Mesclados no mesmo lugar (ate 30 m + nome parecido): 197
-- Novos só do Overture: 4704
-- **Total unificado: 5197** (núcleo web: 4889)
-- Encaixados num prédio (dentro ou ate 40 m): 1823 (35%)
+- OSM (nomeados): 1862
+- Overture Places no recorte: 28090 (descartados por confidence < 0.3: 3610)
+- Mesclados no mesmo lugar (ate 30 m + nome parecido): 585
+- Novos só do Overture: 23764
+- **Total unificado: 25626** (núcleo web: 25624)
+- Encaixados num prédio (dentro ou ate 40 m): 11089 (43%)
 
 ## Por fonte
 
-- overture: 4704
-- osm: 296
-- osm + overture: 197
+- overture: 23764
+- osm: 1277
+- osm + overture: 585
 
 ## Por categoria
 
-- Serviço: 2127
-- Loja: 796
-- Restaurante: 561
-- Saúde: 292
-- Educação: 227
-- Igreja: 216
-- Hotel: 164
-- Lazer: 155
-- Turismo: 147
-- Mercado: 116
-- Oficina: 96
-- Farmácia: 87
-- Padaria: 66
-- Posto: 61
-- Escritório: 58
-- Banco: 28
+- Serviço: 9894
+- Loja: 4105
+- Restaurante: 3024
+- Igreja: 1698
+- Educação: 1283
+- Saúde: 1189
+- Lazer: 678
+- Hotel: 645
+- Mercado: 590
+- Oficina: 560
+- Turismo: 456
+- Farmácia: 366
+- Escritório: 334
+- Posto: 329
+- Padaria: 329
+- Banco: 146
 
 ## Só no Overture, no núcleo (amostra alfabética)
 
+- "creche novo lar" mulheres em pról da vida (Educação)
+- (Cibrapel) Box Industrial de Papel (Serviço)
+- +Esfiha (Restaurante)
 - .chic (Serviço)
+- 021 Clube e Escola de Tiro (Educação)
+- 1000ton Festas (Serviço)
+- 105 DP Petrópolis (Serviço)
+- 106 Delegacia de Polícia (Serviço)
+- 106ª Delegacia Policial (Serviço)
+- 110ª Zona Eleitoral (Escritório)
+- 110ª Zona Eleitoral (Escritório)
+- 12 Barber Kratos (Serviço)
+- 130º Grupo Escoteiro Dom Pedro II - Petrópolis/RJ (Serviço)
+- 143º Grupo Escoteiro do Mar Guapimirim (Serviço)
+- 14bis imóveis (Serviço)
+- 168 Bistro (Restaurante)
+- 16º Batalhão Logístico (Serviço)
 - 1912 Bistro (Restaurante)
+- 1Comodo Arquitetura (Serviço)
 - 1a Igreja Evangelica Congregacional de Teresopolis (Igreja)
-- 1ª Igreja Batista em Pessegueiros (Igreja)
-- 1ª Igreja Batista em Quinta Lebrão (Igreja)
-- 2001 Workshop Multibrand and CNG (Oficina)
-- 20V Malhas e Presentes (Loja)
-- 3 Irmãos Auto Peças (Oficina)
-- 300 Graus Restaurante e Petiscaria (Restaurante)
-- 3D DE TERESOPOLIS (Posto)
-- 3V Uniformes e Bordados (Loja)
-- 474 Estética e despachante automotivo (Serviço)
-- 608 Food Truck (Serviço)
-- 9ª Ciretran de Teresópolis - Rj (Serviço)
-- A Brasileira (Restaurante)
-- A Carrapeta 68 Material Hidráulico (Loja)
-- A Casa Azul (Serviço)
-- A Dona do Sabor (Restaurante)
-- A Igreja de Jesus Cristo dos Santos dos Ultimos Dias (Igreja)
-- A Igreja de Jesus Cristo dos Santos dos Últimos Dias (Igreja)
 
 ## Pendências
 
