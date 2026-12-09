@@ -8,6 +8,7 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import Stats from './stats.module.js?v=1';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -123,6 +124,8 @@ function authoredHeightAt(x, z) {
 // Perto do terraço, o perfil autoral do vídeo compõe com o DEM (blend por distância);
 // longe dele, quem manda é o relevo real (centro no vale, BR-116 subindo a serra).
 let DEM = null;
+const DEMTILE_CACHE = new Map(); // tiles DEM 500 m dos blocos carregados (tools/build_chunks500.py)
+const CHUNK_CELL = 500;
 async function loadDEM() {
   try {
     const meta = await (await fetch('./data/dem.json')).json();
@@ -172,10 +175,26 @@ function demHeightAt(x, z) {
   const c = d[z1 * DEM.nx + x0], e = d[z1 * DEM.nx + x1];
   return lerp(lerp(a, b, fx), lerp(c, e, fx), fz) - DEM.datumElev;
 }
+function demTileHeightAt(x, z) {
+  const cx = Math.floor(x / CHUNK_CELL), cz = Math.floor(z / CHUNK_CELL);
+  const tile = DEMTILE_CACHE.get(`${cx},${cz}`);
+  if (!tile) return null;
+  const TN = 34;
+  const gx = ((x - cx * CHUNK_CELL) / CHUNK_CELL) * (TN - 1);
+  const gz = ((z - cz * CHUNK_CELL) / CHUNK_CELL) * (TN - 1);
+  const ix = Math.min(Math.floor(gx), TN - 2), iz = Math.min(Math.floor(gz), TN - 2);
+  const fx = Math.max(0, gx - ix), fz = Math.max(0, gz - iz);
+  const a = tile[iz * TN + ix], b = tile[iz * TN + ix + 1];
+  const c = tile[(iz + 1) * TN + ix], d = tile[(iz + 1) * TN + ix + 1];
+  const datum = DEM ? DEM.datumElev : 969.1;
+  return lerp(lerp(a, b, fx), lerp(c, d, fx), fz) - datum;
+}
 function heightAt(x, z) {
   const auth = authoredHeightAt(x, z);
   const dem = demHeightAt(x, z);
   if (dem === null) {
+    const tileH = demTileHeightAt(x, z);
+    if (tileH !== null) return tileH;
     const far = demFarHeightAt(x, z);
     return far === null ? auth : far;
   }
@@ -1163,9 +1182,8 @@ function buildMiranteApron() {
   scene.add(mesh);
 }
 
-// --- Streaming por blocos de 1 km (tools/build_chunks.py) -------------------
-const CHUNK_CELL = 1000;
-const LOAD_RADIUS = 2, UNLOAD_RADIUS = 3;
+// --- Streaming por blocos de 500 m (tools/build_chunks500.py; CHUNK_CELL na seção DEM)
+const LOAD_RADIUS = 6, UNLOAD_RADIUS = 7;
 let chunkManifest = null;
 const chunkIndex = new Map();
 const loadedChunks = new Map();
@@ -1205,7 +1223,7 @@ function removeSegsFromGrid(segs) {
     }
   }
 }
-function redisplaceCoreRect(cx, cz) {
+function redisplaceCoreRect(cx, cz, recompute = true) {
   if (!coreGroundMesh) return;
   const x0 = cx * CHUNK_CELL - 20, x1 = x0 + CHUNK_CELL + 40;
   const z0 = cz * CHUNK_CELL - 20, z1 = z0 + CHUNK_CELL + 40;
@@ -1219,7 +1237,7 @@ function redisplaceCoreRect(cx, cz) {
     pa.setY(i, terrainHeight(x, z) - 3 * sstep(0, 300, inside));
   }
   pa.needsUpdate = true;
-  coreGroundMesh.geometry.computeVertexNormals();
+  if (recompute) coreGroundMesh.geometry.computeVertexNormals();
 }
 function rebuildNamedAndMinimap() {
   namedSegments.length = 0;
@@ -1344,12 +1362,84 @@ function buildChunkProps(segs, group, cx, cz) {
   }
 }
 
+const chunkWorker = (() => {
+  try {
+    return new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  } catch (e) {
+    console.warn('[chunk] worker indisponivel, fallback na thread principal', e);
+    return null;
+  }
+})();
+const workerPending = new Map();
+if (chunkWorker) {
+  chunkWorker.onmessage = (e) => {
+    const { cx, cz, data, error } = e.data;
+    const key = chunkKey(cx, cz);
+    const p = workerPending.get(key);
+    if (!p) return;
+    workerPending.delete(key);
+    if (error) p.reject(new Error(error));
+    else p.resolve(data);
+  };
+  chunkWorker.onerror = (e) => console.warn('[chunk] erro no worker', e.message || e);
+}
+function decodeBlockBytes(buf) {
+  const bytes = new Uint8Array(buf);
+  const headerLen = new DataView(buf, 0, 4).getUint32(0, true);
+  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLen)));
+  const base = 4 + headerLen;
+  const secBuf = (name) => {
+    const s = header.sections[name];
+    return buf.slice(base + s.off, base + s.off + s.len);
+  };
+  const f32 = (name) => new Float32Array(secBuf(name));
+  const u16 = (name) => new Uint16Array(secBuf(name));
+  const u32 = (name) => new Uint32Array(secBuf(name));
+  const roadCoords = f32('roadCoords');
+  const roadIdx = u16('roadIdx');
+  const roadSegs = [];
+  for (let i = 0; i < roadIdx.length; i++) {
+    roadSegs.push([roadIdx[i], roadCoords[i * 4], roadCoords[i * 4 + 1], roadCoords[i * 4 + 2], roadCoords[i * 4 + 3]]);
+  }
+  const wc = f32('waterCoords');
+  const waterSegs = [];
+  for (let i = 0; i < wc.length; i += 4) waterSegs.push([wc[i], wc[i + 1], wc[i + 2], wc[i + 3]]);
+  const ringCoords = f32('bRingCoords');
+  const ringStarts = u32('bRingStarts');
+  const heights = f32('bHeights');
+  const buildings = header.bIds.map((id, i) => {
+    const ring = [];
+    for (let p = ringStarts[i]; p < ringStarts[i + 1]; p++) ring.push([ringCoords[p * 2], ringCoords[p * 2 + 1]]);
+    return { id, h: heights[i], ring };
+  });
+  const pc = f32('placeCoords');
+  const places = header.placeMeta.map((m, i) => [pc[i * 2], pc[i * 2 + 1], m[0], m[1], m[2], m[3], m[4], m[5]]);
+  const demTile = f32('dem');
+  return { cx: header.cx, cz: header.cz, roadNames: header.roadNames, roadSegs, buildings, places, waterSegs, demTile };
+}
+async function fetchChunkData(cx, cz) {
+  const url = `./chunks500/c${cx}_${cz}.bin`;
+  if (chunkWorker) {
+    return new Promise((resolve, reject) => {
+      workerPending.set(chunkKey(cx, cz), { resolve, reject });
+      chunkWorker.postMessage({ cx, cz, url });
+    });
+  }
+  const buf = await fetch(url).then((r) => r.arrayBuffer());
+  let payload = buf;
+  if (typeof DecompressionStream !== 'undefined') {
+    payload = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  }
+  return decodeBlockBytes(payload);
+}
+
 async function loadChunk(cx, cz) {
   const key = chunkKey(cx, cz);
   if (loadedChunks.has(key) || pendingChunks.has(key) || !chunkIndex.has(key)) return;
   pendingChunks.add(key);
   try {
-    const data = await fetch(`./chunks/c${cx}_${cz}.json`).then((r) => r.json());
+    const data = await fetchChunkData(cx, cz);
+    if (data.demTile) DEMTILE_CACHE.set(key, data.demTile);
     const group = new THREE.Group();
     const nameProps = data.roadNames.map(([n, r, h]) => ({ name: n || null, ref: r || null, highway: h || null }));
     const roadFeatures = [];
@@ -1426,7 +1516,7 @@ async function loadChunk(cx, cz) {
     }));
     const pc = playerChunk();
     const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
-    if (distCheb <= 1) {
+    if (distCheb <= 2) {
       for (const m of buildBuildings(bFeats)) group.add(m);
     } else {
       buildSimpleBuildings(bFeats, group);
@@ -1452,6 +1542,7 @@ async function loadChunk(cx, cz) {
 function unloadChunk(key) {
   const ch = loadedChunks.get(key);
   if (!ch) return;
+  DEMTILE_CACHE.delete(key);
   removeSegsFromGrid(ch.segs);
   ch.group.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
@@ -1849,11 +1940,12 @@ function drawMinimap(st) {
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
 let composer = null;
+let stats = null;
 let carState = null, car = null, cameraMode = 0;
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
-  chunkManifest = await fetch('./chunks/manifest.json').then((r) => r.json()).catch(() => null);
+  chunkManifest = await fetch('./chunks500/manifest.json').then((r) => r.json()).catch(() => null);
   if (chunkManifest) for (const c of chunkManifest.chunks) chunkIndex.set(chunkKey(c.cx, c.cz), c);
   const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
   await loadDEM();
@@ -1879,8 +1971,9 @@ async function init() {
     const sw = toWorld(SPAWN.lon, SPAWN.lat);
     const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
     const initial = [];
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) initial.push(loadChunk(scx + dx, scz + dz));
+    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) initial.push(loadChunk(scx + dx, scz + dz));
     await Promise.all(initial);
+    if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
     const spawnFeats = [];
     for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
     computeMiranteFrame(spawnFeats);
@@ -1910,6 +2003,11 @@ async function init() {
     const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
     camPos.set(carState.x - fx * 9.5, terrainHeight(carState.x - fx * 9.5, carState.z - fz * 9.5) + 4.2, carState.z - fz * 9.5);
   }
+
+  stats = new Stats();
+  stats.showPanel = 0;
+  stats.dom.style.cssText = 'position:fixed;left:16px;top:190px;z-index:12;';
+  document.body.appendChild(stats.dom);
 
   if (!new URLSearchParams(location.search).has('sempos')) try {
     composer = new EffectComposer(renderer);
@@ -2070,7 +2168,7 @@ function step(dt) {
   if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap(carState); }
 }
 
-let fpsFrames = 0, fpsTime = 0;
+let fpsFrames = 0, fpsTime = performance.now();
 const statsEl = document.getElementById('stats-line');
 
 function animate() {
@@ -2079,14 +2177,15 @@ function animate() {
   if (carState && car) step(dt);
   if (composer) composer.render();
   else renderer.render(scene, camera);
+  if (stats) stats.update();
   fpsFrames++;
-  fpsTime += dt;
-  if (fpsTime >= 0.5 && statsEl) {
-    const fps = Math.round(fpsFrames / fpsTime);
+  const nowMs = performance.now();
+  if (nowMs - fpsTime >= 500 && statsEl) {
+    const fps = Math.round((fpsFrames * 1000) / Math.max(1, nowMs - fpsTime));
+    fpsTime = nowMs;
     const heap = performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '—';
     statsEl.textContent = `${fps} FPS · ${loadedChunks.size} blocos · ${heap}`;
     fpsFrames = 0;
-    fpsTime = 0;
   }
 }
 animate();
