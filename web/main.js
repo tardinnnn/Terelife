@@ -606,7 +606,7 @@ let farGroundMat, coreGroundMat, coreGroundMesh;
   scene.add(far);
 
   const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(170, 170); coreTex.needsUpdate = true;
-  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 612, 612);
+  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 306, 306);
   coreGeo.rotateX(-Math.PI / 2);
   { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
     // Sob o patch de alta resolução ele desce 3 m pra não brigar no z-buffer.
@@ -924,7 +924,7 @@ function buildLamps() {
 }
 
 // Prédios distantes: caixas instanciadas (parede + telhado) — o município inteiro tem ~79 mil
-function buildSimpleBuildings(features) {
+function buildSimpleBuildings(features, parent = scene) {
   if (!features.length) return;
   const wallGeo = new THREE.BoxGeometry(1, 1, 1); wallGeo.translate(0, 0.5, 0);
   const roofGeo = new THREE.BoxGeometry(1, 1, 1); roofGeo.translate(0, 0.5, 0);
@@ -959,7 +959,7 @@ function buildSimpleBuildings(features) {
   if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
   if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
   walls.receiveShadow = roofs.receiveShadow = true;
-  scene.add(walls, roofs);
+  parent.add(walls, roofs);
 }
 
 // Etiquetas dos bairros (GeoNames, só os da lista oficial)
@@ -996,8 +996,8 @@ const PLACE_COLORS = {
   'Hotel': 0x06d6a0, 'Posto': 0x118ab2, 'Loja': 0xff8fab, 'Turismo': 0xffd166,
   'Lazer': 0x70d68f, 'Oficina': 0xadb5bd, 'Escritório': 0xa2d2ff, 'Serviço': 0xe0e0e0,
 };
-function buildPlacesMarkers(features) {
-  if (!features.length) return;
+function buildPlacesMarkers(features, parent = scene) {
+  if (!features.length) return null;
   const positions = new Float32Array(features.length * 3);
   const colors = new Float32Array(features.length * 3);
   const col = new THREE.Color();
@@ -1025,31 +1025,9 @@ function buildPlacesMarkers(features) {
   const points = new THREE.Points(geo, new THREE.PointsMaterial({
     size: 0.55, map: dotTex, alphaTest: 0.4, vertexColors: true, sizeAttenuation: true,
   }));
-  scene.add(points);
-
-  const raycaster = new THREE.Raycaster();
-  raycaster.params.Points.threshold = 5;
-  let downX = 0, downY = 0;
-  canvas.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; });
-  canvas.addEventListener('pointerup', (e) => {
-    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-    const rect = canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1
-    );
-    raycaster.setFromCamera(ndc, camera);
-    const hits = raycaster.intersectObject(points);
-    const popup = document.getElementById('place-popup');
-    if (hits.length && hits[0].index !== undefined) {
-      const f = features[hits[0].index];
-      popup.querySelector('.pp-name').textContent = f.properties.name;
-      popup.querySelector('.pp-cat').textContent = `${f.properties.category} • ${f.properties.sources.join(' + ')}`;
-      popup.style.display = 'block';
-    } else {
-      popup.style.display = 'none';
-    }
-  });
+  points.userData.features = features;
+  parent.add(points);
+  return points;
 }
 
 function buildCar() {
@@ -1183,6 +1161,351 @@ function buildMiranteApron() {
   }));
   mesh.receiveShadow = true;
   scene.add(mesh);
+}
+
+// --- Streaming por blocos de 1 km (tools/build_chunks.py) -------------------
+const CHUNK_CELL = 1000;
+const LOAD_RADIUS = 2, UNLOAD_RADIUS = 3;
+let chunkManifest = null;
+const chunkIndex = new Map();
+const loadedChunks = new Map();
+const pendingChunks = new Set();
+let chunkTimer = 0;
+
+function chunkKey(cx, cz) { return `${cx},${cz}`; }
+function playerChunk() {
+  if (carState) return { cx: Math.floor(carState.x / CHUNK_CELL), cz: Math.floor(carState.z / CHUNK_CELL) };
+  const w = toWorld(SPAWN.lon, SPAWN.lat);
+  return { cx: Math.floor(w.x / CHUNK_CELL), cz: Math.floor(w.z / CHUNK_CELL) };
+}
+function segGridKeys(seg) {
+  const keys = new Set();
+  const steps = Math.max(1, Math.ceil(seg.len / 25));
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    keys.add(`${Math.floor(lerp(seg.ax, seg.bx, t) / 60)},${Math.floor(lerp(seg.az, seg.bz, t) / 60)}`);
+  }
+  return keys;
+}
+function addSegsToGrid(segs) {
+  for (const seg of segs) {
+    for (const key of segGridKeys(seg)) {
+      if (!roadGrid.has(key)) roadGrid.set(key, []);
+      roadGrid.get(key).push(seg);
+    }
+  }
+}
+function removeSegsFromGrid(segs) {
+  for (const seg of segs) {
+    for (const key of segGridKeys(seg)) {
+      const arr = roadGrid.get(key);
+      if (!arr) continue;
+      const i = arr.indexOf(seg);
+      if (i >= 0) arr.splice(i, 1);
+    }
+  }
+}
+function redisplaceCoreRect(cx, cz) {
+  if (!coreGroundMesh) return;
+  const x0 = cx * CHUNK_CELL - 20, x1 = x0 + CHUNK_CELL + 40;
+  const z0 = cz * CHUNK_CELL - 20, z1 = z0 + CHUNK_CELL + 40;
+  const pa = coreGroundMesh.geometry.attributes.position;
+  for (let i = 0; i < pa.count; i++) {
+    const x = pa.getX(i), z = pa.getZ(i);
+    if (x < x0 || x > x1 || z < z0 || z > z1) continue;
+    const { along, across } = miranteLocal(x, z);
+    const R = MIRANTE_RECT;
+    const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
+    pa.setY(i, terrainHeight(x, z) - 3 * sstep(0, 300, inside));
+  }
+  pa.needsUpdate = true;
+  coreGroundMesh.geometry.computeVertexNormals();
+}
+function rebuildNamedAndMinimap() {
+  namedSegments.length = 0;
+  minimapSegments.length = 0;
+  for (const ch of loadedChunks.values()) {
+    for (const s of ch.segs) minimapSegments.push([s.ax, s.az, s.bx, s.bz]);
+    for (const ns of ch.named) namedSegments.push(ns);
+  }
+  renderMinimapBase();
+}
+function rngFor(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+function buildChunkProps(segs, group, cx, cz) {
+  const drivable = segs.filter((s) => s.len > 3);
+  if (!drivable.length) return;
+  const rnd = rngFor((cx * 73856093) ^ (cz * 19349663));
+  let totalLen = 0;
+  for (const s of drivable) totalLen += s.len;
+  const pickSeg = () => {
+    let r = rnd() * totalLen;
+    for (const s of drivable) { r -= s.len; if (r <= 0) return s; }
+    return drivable[drivable.length - 1];
+  };
+  const ptOn = (seg, t, off) => {
+    const dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
+    const L = Math.max(0.001, seg.len);
+    return { x: seg.ax + dx * t + (-dz / L) * off, z: seg.az + dz * t + (dx / L) * off, dirX: dx / L, dirZ: dz / L };
+  };
+  // árvores de rua do bloco
+  const treeMats = [];
+  for (let i = 0; i < 130; i++) {
+    const seg = pickSeg();
+    const side = rnd() > 0.5 ? 1 : -1;
+    const p = ptOn(seg, rnd(), side * (seg.width / 2 + 3 + rnd() * 7));
+    const y = terrainHeight(p.x, p.z);
+    if (Math.abs(terrainHeight(p.x + 3, p.z) - y) > 2.5) continue;
+    treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
+  }
+  if (treeMats.length) {
+    const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
+    const canopyGeo = new THREE.IcosahedronGeometry(1.7, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.5, 0);
+    const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }), treeMats.length);
+    const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), treeMats.length);
+    const greens = [0x4a6b3c, 0x55794a, 0x3f6134, 0x63824c, 0x4d7042];
+    treeMats.forEach((it, i) => {
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(it.x, it.y - 0.05, it.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
+        new THREE.Vector3(it.s * 1.6, it.s * 0.62, it.s * 1.6));
+      trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
+      canopies.setColorAt(i, new THREE.Color(greens[Math.floor(rnd() * greens.length)]));
+    });
+    trunks.castShadow = canopies.castShadow = true;
+    group.add(trunks, canopies);
+  }
+  // postes nas vias principais do bloco
+  const lampSpots = [];
+  for (const seg of drivable) {
+    if (!MAJOR.includes(seg.highway)) continue;
+    const dx = (seg.bx - seg.ax) / seg.len, dz = (seg.bz - seg.az) / seg.len;
+    const px = -dz, pz = dx;
+    for (let d = 12; d < seg.len; d += 38) {
+      const t = d / seg.len;
+      const off = seg.width / 2 + 1.1;
+      lampSpots.push({ x: seg.ax + (seg.bx - seg.ax) * t + px * off, z: seg.az + (seg.bz - seg.az) * t + pz * off, px, pz });
+    }
+  }
+  if (lampSpots.length) {
+    const poleGeo = new THREE.CylinderGeometry(0.07, 0.1, 5.6, 6); poleGeo.translate(0, 2.8, 0);
+    const armGeo = new THREE.BoxGeometry(2.2, 0.09, 0.09); armGeo.translate(1.05, 5.5, 0);
+    const headGeo = new THREE.BoxGeometry(0.6, 0.13, 0.26); headGeo.translate(2.05, 5.42, 0);
+    const steel = new THREE.MeshStandardMaterial({ color: 0x6d7276, metalness: 0.6, roughness: 0.5 });
+    const poles = new THREE.InstancedMesh(poleGeo, steel, lampSpots.length);
+    const arms = new THREE.InstancedMesh(armGeo, steel, lampSpots.length);
+    const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshStandardMaterial({ color: 0x8a8f8a, emissive: 0xffedb5, emissiveIntensity: 0.35 }), lampSpots.length);
+    lampSpots.forEach((s, i) => {
+      const yaw = Math.atan2(-s.pz, s.px);
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(s.x, terrainHeight(s.x, s.z), s.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
+        new THREE.Vector3(1, 1, 1));
+      poles.setMatrixAt(i, m); arms.setMatrixAt(i, m); heads.setMatrixAt(i, m);
+    });
+    poles.castShadow = true;
+    group.add(poles, arms, heads);
+  }
+  // carros estacionados do bloco
+  const parked = [];
+  const PARK_COLORS = [0x8a8d90, 0x3d4c63, 0x6e1f1a, 0xd8d8d2, 0x22242a, 0x51624e, 0x7a5c2e, 0x36455a];
+  for (let i = 0; i < 10; i++) {
+    const seg = pickSeg();
+    if (!seg || seg.len < 18) continue;
+    const side = rnd() > 0.5 ? 1 : -1;
+    const p = ptOn(seg, 0.08 + rnd() * 0.84, side * (seg.width / 2 - 1.05));
+    const flip = rnd() > 0.5 ? 1 : -1;
+    parked.push({ x: p.x, z: p.z, yaw: yawOf(p.dirX * flip, p.dirZ * flip), color: PARK_COLORS[Math.floor(rnd() * PARK_COLORS.length)] });
+  }
+  if (parked.length) {
+    const bodyGeo = new THREE.BoxGeometry(1.78, 0.58, 4.3); bodyGeo.translate(0, 0.58, 0);
+    const cabinGeo = new THREE.BoxGeometry(1.6, 0.52, 2.1); cabinGeo.translate(0, 1.08, 0.18);
+    const wheelGeos = [];
+    for (const [x, z] of [[-0.85, -1.45], [0.85, -1.45], [-0.85, 1.45], [0.85, 1.45]]) {
+      const wg = new THREE.CylinderGeometry(0.33, 0.33, 0.22, 12);
+      wg.rotateZ(Math.PI / 2); wg.translate(x, 0.33, z);
+      wheelGeos.push(wg);
+    }
+    const body = new THREE.InstancedMesh(bodyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.5, roughness: 0.4 }), parked.length);
+    const cabin = new THREE.InstancedMesh(cabinGeo, new THREE.MeshStandardMaterial({ color: 0x18222c, metalness: 0.3, roughness: 0.2 }), parked.length);
+    const wheels = new THREE.InstancedMesh(mergeGeometries(wheelGeos), new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.95 }), parked.length);
+    parked.forEach((it, i) => {
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(it.x, roadHeightAt(it.x, it.z) + 0.02, it.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
+        new THREE.Vector3(1, 1, 1));
+      body.setMatrixAt(i, m); cabin.setMatrixAt(i, m); wheels.setMatrixAt(i, m);
+      body.setColorAt(i, new THREE.Color(it.color));
+    });
+    body.castShadow = cabin.castShadow = true;
+    group.add(body, cabin, wheels);
+  }
+}
+
+async function loadChunk(cx, cz) {
+  const key = chunkKey(cx, cz);
+  if (loadedChunks.has(key) || pendingChunks.has(key) || !chunkIndex.has(key)) return;
+  pendingChunks.add(key);
+  try {
+    const data = await fetch(`./chunks/c${cx}_${cz}.json`).then((r) => r.json());
+    const group = new THREE.Group();
+    const nameProps = data.roadNames.map(([n, r, h]) => ({ name: n || null, ref: r || null, highway: h || null }));
+    const roadFeatures = [];
+    let cur = null, curNi = -1, prevEnd = null;
+    const flush = () => {
+      if (cur && cur.length > 1) roadFeatures.push({ geometry: { type: 'LineString', coordinates: cur }, properties: nameProps[curNi] });
+    };
+    for (const s of data.roadSegs) {
+      const [ni, lon1, lat1, lon2, lat2] = s;
+      if (!cur || ni !== curNi || !prevEnd || prevEnd[0] !== lon1 || prevEnd[1] !== lat1) {
+        flush();
+        cur = [[lon1, lat1]];
+        curNi = ni;
+      }
+      cur.push([lon2, lat2]);
+      prevEnd = [lon2, lat2];
+    }
+    flush();
+
+    const segs = [], named = [];
+    for (const f of roadFeatures) {
+      const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
+      const hs = smoothHeights(pts);
+      const width = ROAD_WIDTH[f.properties.highway] || 5;
+      const label = f.properties.name || f.properties.ref;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+        if (len <= 0.5) continue;
+        segs.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, width, len, ha: hs[i], hb: hs[i + 1], highway: f.properties.highway });
+        if (label) named.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, label });
+      }
+    }
+    addSegsToGrid(segs);
+    redisplaceCoreRect(cx, cz);
+
+    const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
+    const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
+    const sidewalks = new THREE.Mesh(
+      buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true),
+      new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
+    );
+    sidewalks.receiveShadow = true;
+    group.add(sidewalks);
+    const asphalt = (pred, tex, tint, pbrSet) => {
+      const m = new THREE.Mesh(
+        buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
+        new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+      );
+      m.receiveShadow = true;
+      return m;
+    };
+    group.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
+    group.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xcccccc, PBR?.asphalt));
+    group.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d, PBR?.asphalt));
+
+    const waterFeats = [];
+    for (const s of data.waterSegs) {
+      const w1 = toWorld(s[0], s[1]);
+      const { along, across } = miranteLocal(w1.x, w1.z);
+      if (slopeAtLocal(along, across) < 0.22) {
+        waterFeats.push({ geometry: { type: 'LineString', coordinates: [[s[0], s[1]], [s[2], s[3]]] }, properties: {} });
+      }
+    }
+    if (waterFeats.length) {
+      group.add(new THREE.Mesh(
+        buildRibbons(waterFeats, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
+        new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
+      ));
+    }
+
+    const bFeats = data.buildings.map((b) => ({
+      geometry: { type: 'Polygon', coordinates: [b.ring] },
+      properties: { osm_id: b.id, height_m: b.h, building: null, shop: null, amenity: null },
+    }));
+    const pc = playerChunk();
+    const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
+    if (distCheb <= 1) {
+      for (const m of buildBuildings(bFeats)) group.add(m);
+    } else {
+      buildSimpleBuildings(bFeats, group);
+    }
+
+    const pFeats = data.places.map((a) => ({
+      geometry: { type: 'Point', coordinates: [a[0], a[1]] },
+      properties: { name: a[2], category: a[3], sources: String(a[4]).split('+'), osm_id: a[5] || null, overture_id: a[6] || null, building_osm_id: a[7] || null },
+    }));
+    const points = buildPlacesMarkers(pFeats, group);
+    buildChunkProps(segs, group, cx, cz);
+
+    scene.add(group);
+    loadedChunks.set(key, { group, points, segs, named, roadFeatures });
+    rebuildNamedAndMinimap();
+    console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
+  } catch (e) {
+    console.warn('[chunk] falhou', key, e);
+  }
+  pendingChunks.delete(key);
+}
+
+function unloadChunk(key) {
+  const ch = loadedChunks.get(key);
+  if (!ch) return;
+  removeSegsFromGrid(ch.segs);
+  ch.group.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.isInstancedMesh) o.dispose();
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+  });
+  scene.remove(ch.group);
+  loadedChunks.delete(key);
+  rebuildNamedAndMinimap();
+}
+
+function updateChunks() {
+  if (!carState || !chunkManifest) return;
+  const pc = playerChunk();
+  for (let dz = -LOAD_RADIUS; dz <= LOAD_RADIUS; dz++) {
+    for (let dx = -LOAD_RADIUS; dx <= LOAD_RADIUS; dx++) {
+      loadChunk(pc.cx + dx, pc.cz + dz);
+    }
+  }
+  for (const key of [...loadedChunks.keys()]) {
+    const [cx, cz] = key.split(',').map(Number);
+    if (Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz)) > UNLOAD_RADIUS) unloadChunk(key);
+  }
+}
+
+function registerPlaceClick() {
+  const raycaster = new THREE.Raycaster();
+  raycaster.params.Points.threshold = 5;
+  let downX = 0, downY = 0;
+  canvas.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; });
+  canvas.addEventListener('pointerup', (e) => {
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const objs = [];
+    for (const ch of loadedChunks.values()) if (ch.points) objs.push(ch.points);
+    const hits = raycaster.intersectObjects(objs, false);
+    const popup = document.getElementById('place-popup');
+    let shown = false;
+    if (hits.length && hits[0].index !== undefined && hits[0].object.userData.features) {
+      const f = hits[0].object.userData.features[hits[0].index];
+      if (f) {
+        popup.querySelector('.pp-name').textContent = f.properties.name;
+        popup.querySelector('.pp-cat').textContent = `${f.properties.category} • ${f.properties.sources.join(' + ')}`;
+        popup.style.display = 'block';
+        shown = true;
+      }
+    }
+    if (!shown) popup.style.display = 'none';
+  });
 }
 
 function buildMiranteTerrain() {
@@ -1455,10 +1778,10 @@ function closestOnSegment(px, pz, ax, az, bx, bz) {
 
 // Enquadra o sistema local do mirante a partir do segmento real da BR-116
 // mais próximo do POI (direção leste = rumo Teresópolis).
-function computeMiranteFrame() {
+function computeMiranteFrame(features = roadFeatures) {
   const target = toWorld(SPAWN.lon, SPAWN.lat);
   let best = null;
-  for (const f of roadFeatures) {
+  for (const f of features || roadFeatures) {
     if (!['trunk', 'trunk_link'].includes(f.properties.highway)) continue;
     const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
     for (let i = 0; i < pts.length - 1; i++) {
@@ -1530,30 +1853,12 @@ let carState = null, car = null, cameraMode = 0;
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
-  const [roadsJson, buildingsJson, waterJson, placesJson, localitiesJson] = await Promise.all([
-    fetch('./data/roads_core.geojson').then((r) => r.json()),
-    fetch('./data/buildings_core.geojson').then((r) => r.json()),
-    fetch('./data/water_core.geojson').then((r) => r.json()),
-    fetch('./data/places_core.geojson').then((r) => r.json()).catch(() => ({ features: [] })),
-    fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] })),
-  ]);
-  roadFeatures = roadsJson.features;
+  chunkManifest = await fetch('./chunks/manifest.json').then((r) => r.json()).catch(() => null);
+  if (chunkManifest) for (const c of chunkManifest.chunks) chunkIndex.set(chunkKey(c.cx, c.cz), c);
+  const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
   await loadDEM();
   await loadDemFar();
-  registerRoads(roadFeatures);
-  computeMiranteFrame();
-  if (coreGroundMesh) { // terreno base sobre o DEM real, com corredor de corte/aterro das ruas
-    const pa = coreGroundMesh.geometry.attributes.position;
-    for (let i = 0; i < pa.count; i++) {
-      const x = pa.getX(i), z = pa.getZ(i);
-      const { along, across } = miranteLocal(x, z);
-      const R = MIRANTE_RECT;
-      const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
-      pa.setY(i, terrainHeight(x, z) - 3 * sstep(0, 300, inside));
-    }
-    pa.needsUpdate = true;
-    coreGroundMesh.geometry.computeVertexNormals();
-  }
+  // (registro de ruas e relevo por bloco: ver loadChunk/redisplaceCoreRect)
   PBR = await loadPBRTextures();
   if (PBR && PBR.grass) {
     const applyGrass = (mat, rep) => {
@@ -1569,55 +1874,19 @@ async function init() {
     applyGrass(coreGroundMat, 170);
   }
 
-  const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
-  const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
-
-  // calçadas (faixa de concreto sob o asfalto)
-  const sidewalks = new THREE.Mesh(
-    buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true),
-    new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
-  );
-  sidewalks.receiveShadow = true;
-  scene.add(sidewalks);
-
-  const asphalt = (pred, tex, tint, pbrSet) => {
-    const m = new THREE.Mesh(
-      buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
-      new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
-    );
-    m.receiveShadow = true;
-    return m;
-  };
-  scene.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
-  scene.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xcccccc, PBR?.asphalt));
-  scene.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d, PBR?.asphalt));
-
-  const waterFeatures = waterJson.features.filter((f) => {
-    const cs = f.geometry.type === 'Polygon' ? f.geometry.coordinates[0] : f.geometry.coordinates;
-    const lon = cs.reduce((s, c) => s + c[0], 0) / cs.length;
-    const lat = cs.reduce((s, c) => s + c[1], 0) / cs.length;
-    const w = toWorld(lon, lat);
-    const { along, across } = miranteLocal(w.x, w.z);
-    return slopeAtLocal(along, across) < 0.22; // rio não gruda em paredão
-  });
-  const water = new THREE.Mesh(
-    buildRibbons(waterFeatures, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
-    new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
-  );
-  scene.add(water);
-
-  const detailedB = [], simpleB = [];
-  for (const f of buildingsJson.features) {
-    const ring = f.geometry.coordinates[0];
-    const lon = ring.reduce((s, p) => s + p[0], 0) / ring.length;
-    const lat = ring.reduce((s, p) => s + p[1], 0) / ring.length;
-    const w = toWorld(lon, lat);
-    (Math.hypot(w.x, w.z) < 3200 ? detailedB : simpleB).push(f);
+  // streaming: carrega o raio inicial de blocos ao redor do spawn (Mirante)
+  {
+    const sw = toWorld(SPAWN.lon, SPAWN.lat);
+    const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
+    const initial = [];
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) initial.push(loadChunk(scx + dx, scz + dz));
+    await Promise.all(initial);
+    const spawnFeats = [];
+    for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
+    computeMiranteFrame(spawnFeats);
   }
-  for (const m of buildBuildings(detailedB)) scene.add(m);
-  buildSimpleBuildings(simpleB);
-  console.log(`[predios] detalhados ${detailedB.length} + instanciados ${simpleB.length}`);
-  buildPlacesMarkers(placesJson.features || []);
+  registerPlaceClick();
+
   buildLocalityLabels(localitiesJson.features || []);
 
   buildFarTerrain();
@@ -1626,9 +1895,7 @@ async function init() {
   buildMiranteForest();
   buildMiranteStructures();
   buildDedo();
-  buildVegetation();
-  buildLamps();
-  buildParkedCars();
+  // vegetação/postes/estacionados agora nascem por bloco (buildChunkProps)
 
   renderMinimapBase();
   car = buildCar();
@@ -1675,7 +1942,7 @@ async function init() {
   }
 
   loadingEl.style.display = 'none';
-  console.log(`[protótipo v3] ${roadFeatures.length} vias, ${buildingsJson.features.length} prédios`);
+  console.log(`[protótipo v3] streaming: ${loadedChunks.size} blocos carregados`);
 }
 
 init().catch((err) => {
@@ -1797,9 +2064,14 @@ function step(dt) {
     streetTimer = 0.18;
     streetEl.textContent = nearestStreetLabel(carState.x, carState.z) || 'Teresópolis';
   }
+  chunkTimer -= dt;
+  if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }
   minimapTimer -= dt;
   if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap(carState); }
 }
+
+let fpsFrames = 0, fpsTime = 0;
+const statsEl = document.getElementById('stats-line');
 
 function animate() {
   requestAnimationFrame(animate);
@@ -1807,5 +2079,14 @@ function animate() {
   if (carState && car) step(dt);
   if (composer) composer.render();
   else renderer.render(scene, camera);
+  fpsFrames++;
+  fpsTime += dt;
+  if (fpsTime >= 0.5 && statsEl) {
+    const fps = Math.round(fpsFrames / fpsTime);
+    const heap = performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '—';
+    statsEl.textContent = `${fps} FPS · ${loadedChunks.size} blocos · ${heap}`;
+    fpsFrames = 0;
+    fpsTime = 0;
+  }
 }
 animate();

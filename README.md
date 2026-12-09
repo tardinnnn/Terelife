@@ -26,6 +26,7 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
 ### Números do recorte (conferidos)
 - Município inteiro (bbox -22,75..-22,25 / -43,25..-42,70): 161.420 elementos OSM · 28.002 vias · **79.085 prédios** · 1.862 POIs nomeados
 - Estabelecimentos: **25.626** unificados (OSM + Overture Places, dedupe nome+30 m, encaixe no prédio) — marcadores por categoria clicáveis no jogo (`tools/merge_places.py`, relatório em `reports/estabelecimentos.md`)
+- Streaming: cidade fatiada em blocos de 1 km (`web/chunks/`, gerados por `tools/build_chunks.py` a partir dos GeoJSON processados); o navegador monta só o raio ao redor do jogador (contador FPS/blocos/MB no canto da tela)
 - Bairros da lista oficial: **43/70** com ponto/etiqueta (39 OSM + GeoNames); os 27 restantes são microtopônimos sem registro em OSM/GeoNames (território coberto pelos dados; auditoria em `reports/bairros.md`)
 
 Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-centro.svg`.
