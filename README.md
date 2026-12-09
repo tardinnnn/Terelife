@@ -40,14 +40,14 @@ Depois abra http://localhost:8765 — **WASD/setas** dirigir, **Espaço** freio 
 **C** câmera, **R** voltar ao spawn. (Requer internet: Three.js vem de CDN.)
 
 ### Limitações honestas desta parte
-- Centro ainda **plano**; no Mirante do Soberbo o relevo é esculpido pelo perfil do vídeo (terraço → vale -200 m → paredão +245 m). O DEM real da serra inteira continua sendo a Parte 2.
+- Relevo real via DEM (`tools/build_dem.py`, grade 30 m): ruas drapeadas com perfil suavizado e corredor de corte/aterro no terreno; perto do Mirante do Soberbo o perfil autoral do vídeo compõe com o DEM.
 - Prédios esparsos (OSM incompleto em Teresópolis) e **sem colisão** ainda.
 - Sem tráfego/pedestres/missões — são partes seguintes.
 
 ## Roadmap por partes
 
 - [x] **Parte 1** — Dados OSM reais + protótipo web dirigível
-- [ ] **Parte 2** — Relevo real: DEM (Copernicus/SRTM) da Serra dos Órgãos, estradas conformadas à encosta
+- [x] **Parte 2** — Relevo real: DEM 30 m (tiles AWS/Terrarium via `tools/build_dem.py`), ruas drapeadas com perfil suavizado, corredor cut & fill, terreno assentado em `terrainHeight`
 - [ ] **Parte 3** — Densidade urbana: footprints externos (Overture/Microsoft) + landmarks modelados
 - [ ] **Parte 4** — Unreal Engine 5: projeto definitivo, Cesium + validação dos Photorealistic 3D Tiles do Google (ver `docs/UE5_SETUP.md`)
 - [ ] **Parte 5** — Vida urbana: tráfego no grafo viário, pedestres, ciclo dia/noite e chuva de serra

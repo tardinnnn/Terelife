@@ -113,9 +113,100 @@ function heightAtLocal(along, across) {
   h = lerp(h, 0, tf);
   return h * fall;
 }
-function heightAt(x, z) {
+function authoredHeightAt(x, z) {
   const { along, across } = miranteLocal(x, z);
   return heightAtLocal(along, across);
+}
+
+// DEM real (tools/build_dem.py): grade de 30 m, datum = elevação no Mirante do Soberbo.
+// Perto do terraço, o perfil autoral do vídeo compõe com o DEM (blend por distância);
+// longe dele, quem manda é o relevo real (centro no vale, BR-116 subindo a serra).
+let DEM = null;
+async function loadDEM() {
+  try {
+    const meta = await (await fetch('./data/dem.json')).json();
+    const buf = await (await fetch('./data/dem.bin')).arrayBuffer();
+    DEM = { ...meta, data: new Float32Array(buf) };
+    console.log(`[dem] grade ${meta.nx}x${meta.nz} datum mirante ${meta.datumElev.toFixed(0)}m`);
+  } catch (e) {
+    console.warn('[dem] nao carregou, usando relevo autoral', e);
+    DEM = null;
+  }
+}
+function demHeightAt(x, z) {
+  if (!DEM) return null;
+  const gx = (x - DEM.minX) / DEM.cell;
+  const gz = (z - DEM.minZ) / DEM.cell;
+  if (gx < 0 || gz < 0 || gx > DEM.nx - 1 || gz > DEM.nz - 1) return null;
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(x0 + 1, DEM.nx - 1), z1 = Math.min(z0 + 1, DEM.nz - 1);
+  const fx = gx - x0, fz = gz - z0;
+  const d = DEM.data;
+  const a = d[z0 * DEM.nx + x0], b = d[z0 * DEM.nx + x1];
+  const c = d[z1 * DEM.nx + x0], e = d[z1 * DEM.nx + x1];
+  return lerp(lerp(a, b, fx), lerp(c, e, fx), fz) - DEM.datumElev;
+}
+function heightAt(x, z) {
+  const auth = authoredHeightAt(x, z);
+  const dem = demHeightAt(x, z);
+  if (dem === null) return auth;
+  const { along, across } = miranteLocal(x, z);
+  const R = MIRANTE_RECT;
+  const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
+  const distM = Math.hypot(along, across);
+  const w = sstep(0, 300, inside) * 0.85 * Math.exp(-((distM / 450) ** 2));
+  return lerp(dem, auth, w);
+}
+// Perfil longitudinal suavizado de uma via: estrada real não acompanha cada ondulação do DEM
+function smoothHeights(pts) {
+  const raw = pts.map((p) => heightAt(p.x, p.z));
+  if (raw.length < 3) return raw;
+  const out = raw.slice();
+  for (let i = 0; i < raw.length; i++) {
+    let sum = 0, wsum = 0;
+    for (let j = Math.max(0, i - 3); j <= Math.min(raw.length - 1, i + 3); j++) {
+      const d = Math.hypot(pts[j].x - pts[i].x, pts[j].z - pts[i].z);
+      const w = Math.max(0, 1 - d / 90);
+      sum += raw[j] * w;
+      wsum += w;
+    }
+    out[i] = wsum ? sum / wsum : raw[i];
+  }
+  return out;
+}
+// Grade espacial dos segmentos viários (corredor estrada × terreno: cut & fill)
+const roadGrid = new Map();
+function closestRoad(x, z) {
+  const cx = Math.floor(x / 60), cz = Math.floor(z / 60);
+  let best = null;
+  const seen = new Set();
+  for (let ix = cx - 1; ix <= cx + 1; ix++) {
+    for (let iz = cz - 1; iz <= cz + 1; iz++) {
+      const cell = roadGrid.get(`${ix},${iz}`);
+      if (!cell) continue;
+      for (const seg of cell) {
+        if (seen.has(seg)) continue;
+        seen.add(seg);
+        const r = closestOnSegment(x, z, seg.ax, seg.az, seg.bx, seg.bz);
+        if (!best || r.dist < best.dist) best = { ...r, seg };
+      }
+    }
+  }
+  return best;
+}
+function terrainHeight(x, z) {
+  const base = heightAt(x, z);
+  const near = closestRoad(x, z);
+  if (near && near.dist < 18 && near.seg.ha !== undefined) {
+    const roadH = lerp(near.seg.ha, near.seg.hb, near.t);
+    return lerp(base, roadH, 1 - sstep(6, 18, near.dist));
+  }
+  return base;
+}
+function roadHeightAt(x, z) {
+  const near = closestRoad(x, z);
+  if (near && near.seg.ha !== undefined) return lerp(near.seg.ha, near.seg.hb, near.t);
+  return terrainHeight(x, z);
 }
 function slopeAtLocal(along, across) {
   const e = 12;
@@ -367,7 +458,7 @@ scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00011);
 const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
   1,
   THREE.MathUtils.degToRad(90 - 52),
-  THREE.MathUtils.degToRad(45)
+  THREE.MathUtils.degToRad(78)
 );
 {
   const sky = new Sky();
@@ -473,7 +564,7 @@ const clouds = [];
   scene.add(mountains);
 }
 
-let farGroundMat, coreGroundMat;
+let farGroundMat, coreGroundMat, coreGroundMesh;
 // Chão com textura de grama
 {
   const farTex = grassTex.clone(); farTex.repeat.set(380, 380); farTex.needsUpdate = true;
@@ -481,11 +572,11 @@ let farGroundMat, coreGroundMat;
     new THREE.CircleGeometry(15000, 48),
     (farGroundMat = new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 }))
   );
-  far.rotation.x = -Math.PI / 2; far.position.y = -260; // abaixo do vale do mirante (Baixada ao longe)
+  far.rotation.x = -Math.PI / 2; far.position.y = -900; // Baixada Fluminense, ~900 m abaixo do mirante
   scene.add(far);
 
   const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(170, 170); coreTex.needsUpdate = true;
-  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 200, 200);
+  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 306, 306);
   coreGeo.rotateX(-Math.PI / 2);
   { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
     // Sob o patch de alta resolução ele desce 3 m pra não brigar no z-buffer.
@@ -499,12 +590,12 @@ let farGroundMat, coreGroundMat;
     }
     coreGeo.computeVertexNormals();
   }
-  const core = new THREE.Mesh(
+  coreGroundMesh = new THREE.Mesh(
     coreGeo,
     (coreGroundMat = new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 }))
   );
-  core.receiveShadow = true;
-  scene.add(core);
+  coreGroundMesh.receiveShadow = true;
+  scene.add(coreGroundMesh);
 }
 
 // --- Construção da cidade ---------------------------------------------------
@@ -514,12 +605,13 @@ const drivableSegments = []; // {ax,az,bx,bz,width,highway,len}
 const roadPoints = [];       // amostragem pra teste de distancia (vegetacao)
 let roadFeatures = [];
 
-function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12) {
+function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = false) {
   const positions = [], uvs = [];
   for (const f of features) {
     const coords = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
     for (const line of coords) {
       const pts = line.map(([lon, lat]) => toWorld(lon, lat));
+      const hs = roadProfile ? smoothHeights(pts) : null;
       let dist = 0;
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i], b = pts[i + 1];
@@ -529,13 +621,14 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12) {
         const hw = widthOf(f.properties) / 2;
         const px = (-dz / len) * hw, pz = (dx / len) * hw;
         const v0 = dist * uvPerMeter, v1 = (dist + len) * uvPerMeter;
-        // ordem dos vértices com normal pra cima (+Y)
+        // ordem dos vértices com normal pra cima (+Y); tEnd marca a ponta do segmento (perfil da pista)
         const quad = [
-          [[a.x + px, a.z + pz], [0, v0]], [[b.x - px, b.z - pz], [1, v1]], [[a.x - px, a.z - pz], [1, v0]],
-          [[a.x + px, a.z + pz], [0, v0]], [[b.x + px, b.z + pz], [0, v1]], [[b.x - px, b.z - pz], [1, v1]],
+          [[a.x + px, a.z + pz], [0, v0], 0], [[b.x - px, b.z - pz], [1, v1], 1], [[a.x - px, a.z - pz], [1, v0], 0],
+          [[a.x + px, a.z + pz], [0, v0], 0], [[b.x + px, b.z + pz], [0, v1], 1], [[b.x - px, b.z - pz], [1, v1], 1],
         ];
-        for (const [[x, z], [u, v]] of quad) {
-          positions.push(x, typeof y === 'function' ? y(x, z) : y, z);
+        for (const [[x, z], [u, v], tEnd] of quad) {
+          const yy = roadProfile ? lerp(hs[i], hs[i + 1], tEnd) + y : (typeof y === 'function' ? y(x, z) : y);
+          positions.push(x, yy, z);
           uvs.push(u, v);
         }
         dist += len;
@@ -563,7 +656,7 @@ function buildBuildings(features) {
     });
     if (pts2d.length < 3) return;
     const h = Math.max(2.6, f.properties.height_m || 4);
-    const baseY = heightAt(
+    const baseY = terrainHeight(
       pts2d.reduce((s, p) => s + p.x, 0) / pts2d.length,
       pts2d.reduce((s, p) => s + p.y, 0) / pts2d.length
     );
@@ -685,7 +778,7 @@ function buildParkedCars() {
     const flip = Math.random() > 0.5 ? 1 : -1;
     const yaw = yawOf(p.dirX * flip, p.dirZ * flip);
     mats.push({ m: new THREE.Matrix4().compose(
-      new THREE.Vector3(p.x, heightAt(p.x, p.z) + 0.02, p.z),
+      new THREE.Vector3(p.x, roadHeightAt(p.x, p.z) + 0.02, p.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
       new THREE.Vector3(1, 1, 1)), color: pick(colors) });
   }
@@ -740,7 +833,7 @@ function buildVegetation() {
   const greens = [0x4a6b3c, 0x55794a, 0x3f6134, 0x63824c, 0x4d7042];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(it.x, heightAt(it.x, it.z) - 0.05, it.z),
+      new THREE.Vector3(it.x, terrainHeight(it.x, it.z) - 0.05, it.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
       new THREE.Vector3(it.s * 1.6, it.s * 0.62, it.s * 1.6));
     trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
@@ -782,7 +875,7 @@ function buildLamps() {
     const s = spots[i];
     const yaw = Math.atan2(-s.pz, s.px); // +x local -> perpendicular da rua
     const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(s.x, heightAt(s.x, s.z), s.z),
+      new THREE.Vector3(s.x, terrainHeight(s.x, s.z), s.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
       new THREE.Vector3(1, 1, 1));
     poles.setMatrixAt(i, m); arms.setMatrixAt(i, m); heads.setMatrixAt(i, m);
@@ -896,7 +989,7 @@ function buildMiranteTerrain() {
 function buildMiranteForest() {
   const mats = [];
   let attempts = 0;
-  while (mats.length < 2600 && attempts < 14000) {
+  while (mats.length < 6000 && attempts < 26000) {
     attempts++;
     const along = rand(-1150, 1500);
     const across = Math.random() < 0.55 ? rand(62, 520) : rand(-500, 2350); // faixa logo abaixo da borda: mata mais densa
@@ -905,7 +998,7 @@ function buildMiranteForest() {
     const h = heightAtLocal(along, across);
     if (h > 165 || slopeAtLocal(along, across) > 0.8) continue;
     const p = mirantePt(along, across);
-    mats.push({ x: p.x, y: h, z: p.z, s: across > 250 ? rand(1.7, 3.3) : rand(1.2, 2.1), yaw: rand(0, 6.28) });
+    mats.push({ x: p.x, y: p.y, z: p.z, s: across > 250 ? rand(1.7, 3.3) : rand(1.2, 2.1), yaw: rand(0, 6.28) });
   }
   if (!mats.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
@@ -1077,14 +1170,27 @@ function registerRoads(features) {
     const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
     const label = f.properties.name || f.properties.ref;
     const width = ROAD_WIDTH[f.properties.highway] || 5;
+    const isPath = PATHS.includes(f.properties.highway);
+    const hs = isPath ? null : smoothHeights(pts);
     for (let i = 0; i < pts.length - 1; i++) {
       minimapSegments.push([pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z]);
       if (label) namedSegments.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, label });
       const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
-      if (!PATHS.includes(f.properties.highway) && len > 0.5) {
-        drivableSegments.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, width, len });
+      if (!isPath && len > 0.5) {
+        drivableSegments.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, width, len, ha: hs[i], hb: hs[i + 1] });
       }
       roadPoints.push({ x: pts[i].x, z: pts[i].z });
+    }
+  }
+  roadGrid.clear();
+  for (const seg of drivableSegments) {
+    const steps = Math.max(1, Math.ceil(seg.len / 25));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = lerp(seg.ax, seg.bx, t), z = lerp(seg.az, seg.bz, t);
+      const key = `${Math.floor(x / 60)},${Math.floor(z / 60)}`;
+      if (!roadGrid.has(key)) roadGrid.set(key, []);
+      roadGrid.get(key).push(seg);
     }
   }
 }
@@ -1095,7 +1201,7 @@ function closestOnSegment(px, pz, ax, az, bx, bz) {
   let t = len2 === 0 ? 0 : ((px - ax) * dx + (pz - az) * dz) / len2;
   t = Math.max(0, Math.min(1, t));
   const cx = ax + dx * t, cz = az + dz * t;
-  return { dist: Math.hypot(px - cx, pz - cz), x: cx, z: cz };
+  return { dist: Math.hypot(px - cx, pz - cz), x: cx, z: cz, t };
 }
 
 // Enquadra o sistema local do mirante a partir do segmento real da BR-116
@@ -1194,8 +1300,21 @@ async function init() {
     fetch('./data/water_core.geojson').then((r) => r.json()),
   ]);
   roadFeatures = roadsJson.features;
+  await loadDEM();
   registerRoads(roadFeatures);
   computeMiranteFrame();
+  if (coreGroundMesh) { // terreno base sobre o DEM real, com corredor de corte/aterro das ruas
+    const pa = coreGroundMesh.geometry.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), z = pa.getZ(i);
+      const { along, across } = miranteLocal(x, z);
+      const R = MIRANTE_RECT;
+      const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
+      pa.setY(i, terrainHeight(x, z) - 3 * sstep(0, 300, inside));
+    }
+    pa.needsUpdate = true;
+    coreGroundMesh.geometry.computeVertexNormals();
+  }
   PBR = await loadPBRTextures();
   if (PBR && PBR.grass) {
     const applyGrass = (mat, rep) => {
@@ -1215,7 +1334,7 @@ async function init() {
 
   // calçadas (faixa de concreto sob o asfalto)
   const sidewalks = new THREE.Mesh(
-    buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, (x, z) => heightAt(x, z) + 0.09, 1 / 6),
+    buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true),
     new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
   );
   sidewalks.receiveShadow = true;
@@ -1223,7 +1342,7 @@ async function init() {
 
   const asphalt = (pred, tex, tint, pbrSet) => {
     const m = new THREE.Mesh(
-      buildRibbons(byClass(pred), widthOf, (x, z) => heightAt(x, z) + 0.12, 1 / 12),
+      buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
       new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide })
     );
     m.receiveShadow = true;
@@ -1345,9 +1464,9 @@ function step(dt) {
   carState.x = THREE.MathUtils.clamp(carState.x, -WORLD_HALF, WORLD_HALF);
   carState.z = THREE.MathUtils.clamp(carState.z, -WORLD_HALF, WORLD_HALF);
 
-  const carY = heightAt(carState.x, carState.z);
-  const hF = heightAt(carState.x + fx * 1.45, carState.z + fz * 1.45);
-  const hB = heightAt(carState.x - fx * 1.45, carState.z - fz * 1.45);
+  const carY = roadHeightAt(carState.x, carState.z);
+  const hF = roadHeightAt(carState.x + fx * 1.45, carState.z + fz * 1.45);
+  const hB = roadHeightAt(carState.x - fx * 1.45, carState.z - fz * 1.45);
   car.group.position.set(carState.x, carY, carState.z);
   car.group.rotation.y = -carState.heading;
   car.group.rotation.x = Math.atan2(hF - hB, 2.9);
