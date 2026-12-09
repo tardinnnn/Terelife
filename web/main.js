@@ -1475,20 +1475,7 @@ function computeMiranteFrame() {
 }
 
 function findSpawn() {
-  if (!spawnView) { // ?centro: nasce na Av. Lúcio Meira x Rua Duque de Caxias
-    const target = toWorld(-42.9683, -22.41215);
-    let best = null;
-    for (const f of roadFeatures) {
-      if (PATHS.includes(f.properties.highway)) continue;
-      const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
-      for (let i = 0; i < pts.length - 1; i++) {
-        const r = closestOnSegment(target.x, target.z, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
-        if (!best || r.dist < best.dist) best = { ...r, ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z };
-      }
-    }
-    return { x: best.x, z: best.z, heading: Math.atan2(best.bx - best.ax, -(best.bz - best.az)) };
-  }
-  // Carro estacionado no terraço do mirante, de frente para o vale (como no vídeo)
+  // Ponto fixo de nascimento: terraço do Mirante do Soberbo, de frente pro vale (como no vídeo)
   const x = MIRANTE.x + MIRANTE.vx * 34 - MIRANTE.ux * 6;
   const z = MIRANTE.z + MIRANTE.vz * 34 - MIRANTE.uz * 6;
   return { x, z, heading: Math.atan2(MIRANTE.vx, -MIRANTE.vz) };
@@ -1540,7 +1527,7 @@ function drawMinimap(st) {
 const loadingEl = document.getElementById('loading');
 let composer = null;
 let carState = null, car = null, cameraMode = 0;
-let spawnView = !new URLSearchParams(location.search).has('centro'); // borda do terraço; com ?centro, nasce no Centro
+let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
   const [roadsJson, buildingsJson, waterJson, placesJson, localitiesJson] = await Promise.all([
