@@ -1,5 +1,7 @@
 # Bruto do OSM (regenerável com: py tools\fetch_osm.py)
 data/raw/
+# Tiles originais do DEM (regeneráveis com: py tools\build_dem.py)
+data/dem/tiles/
 
 __pycache__/
 *.pyc
