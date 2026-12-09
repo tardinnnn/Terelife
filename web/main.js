@@ -7,6 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -133,6 +134,31 @@ async function loadDEM() {
     DEM = null;
   }
 }
+let DEMFAR = null;
+async function loadDemFar() {
+  try {
+    const meta = await (await fetch('./data/dem_far.json')).json();
+    const buf = await (await fetch('./data/dem_far.bin')).arrayBuffer();
+    DEMFAR = { ...meta, data: new Float32Array(buf) };
+    console.log(`[dem-far] grade ${meta.nx}x${meta.nz} @${meta.cell}m`);
+  } catch (e) {
+    console.warn('[dem-far] nao carregou', e);
+    DEMFAR = null;
+  }
+}
+function demFarHeightAt(x, z) {
+  if (!DEMFAR) return null;
+  const gx = (x - DEMFAR.minX) / DEMFAR.cell;
+  const gz = (z - DEMFAR.minZ) / DEMFAR.cell;
+  if (gx < 0 || gz < 0 || gx > DEMFAR.nx - 1 || gz > DEMFAR.nz - 1) return null;
+  const x0 = Math.floor(gx), z0 = Math.floor(gz);
+  const x1 = Math.min(x0 + 1, DEMFAR.nx - 1), z1 = Math.min(z0 + 1, DEMFAR.nz - 1);
+  const fx = gx - x0, fz = gz - z0;
+  const d = DEMFAR.data;
+  const a = d[z0 * DEMFAR.nx + x0], b = d[z0 * DEMFAR.nx + x1];
+  const c = d[z1 * DEMFAR.nx + x0], e = d[z1 * DEMFAR.nx + x1];
+  return lerp(lerp(a, b, fx), lerp(c, e, fx), fz) - DEMFAR.datumElev;
+}
 function demHeightAt(x, z) {
   if (!DEM) return null;
   const gx = (x - DEM.minX) / DEM.cell;
@@ -197,9 +223,10 @@ function closestRoad(x, z) {
 function terrainHeight(x, z) {
   const base = heightAt(x, z);
   const near = closestRoad(x, z);
-  if (near && near.dist < 18 && near.seg.ha !== undefined) {
+  if (near && near.dist < 30 && near.seg.ha !== undefined) {
     const roadH = lerp(near.seg.ha, near.seg.hb, near.t);
-    return lerp(base, roadH, 1 - sstep(6, 18, near.dist));
+    const inner = near.seg.width / 2 + 2.5; // pista + acostamento achatados na altura da estrada
+    return lerp(base, roadH, 1 - sstep(inner, inner + 12, near.dist));
   }
   return base;
 }
@@ -417,7 +444,7 @@ async function loadPBRTextures() {
     }
   };
   const jobs = [];
-  for (const name of ['asphalt_01', 'brushed_concrete', 'grass_ground']) {
+  for (const name of ['asphalt_01', 'brushed_concrete', 'leafy_grass']) {
     jobs.push(load(`textures/${name}_diff.jpg`, true));
     jobs.push(load(`textures/${name}_nor.jpg`, false));
     jobs.push(load(`textures/${name}_rough.jpg`, false));
@@ -449,7 +476,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.95;
+renderer.toneMappingExposure = 0.82;
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00011);
@@ -466,7 +493,7 @@ const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
   const u = sky.material.uniforms;
   u.turbidity.value = 6;
   u.rayleigh.value = 1.8;
-  u.mieCoefficient.value = 0.004;
+  u.mieCoefficient.value = 0.002;
   u.mieDirectionalG.value = 0.85;
   u.sunPosition.value.copy(SUN_DIR);
   scene.add(sky);
@@ -474,7 +501,7 @@ const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
 
 // HDRI do Poly Haven (CC0) como luz ambiente/image-based; se falhar, seguem as luzes atuais
 new RGBELoader().load(
-  'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_48d_partly_cloudy_puresky_1k.hdr',
+  'textures/env_kloofendal_1k.hdr',
   (hdr) => {
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromEquirectangular(hdr).texture;
@@ -561,7 +588,7 @@ const clouds = [];
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   const mountains = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
-  scene.add(mountains);
+  // scene.add(mountains); // anel procedural substituido pelo DEM distante (dem_far)
 }
 
 let farGroundMat, coreGroundMat, coreGroundMesh;
@@ -572,27 +599,36 @@ let farGroundMat, coreGroundMat, coreGroundMesh;
     new THREE.CircleGeometry(15000, 48),
     (farGroundMat = new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 }))
   );
-  far.rotation.x = -Math.PI / 2; far.position.y = -900; // Baixada Fluminense, ~900 m abaixo do mirante
+  far.rotation.x = -Math.PI / 2; far.position.y = -900; // Baixada, ~900 m abaixo do mirante. NÃO subir daqui: acima do DEM fino ele vira uma manta sobre a cidade
   scene.add(far);
 
   const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(170, 170); coreTex.needsUpdate = true;
-  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 306, 306);
+  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 612, 612);
   coreGeo.rotateX(-Math.PI / 2);
   { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
     // Sob o patch de alta resolução ele desce 3 m pra não brigar no z-buffer.
     const pa = coreGeo.attributes.position;
+    const colors = new Float32Array(pa.count * 3);
     for (let i = 0; i < pa.count; i++) {
       const x = pa.getX(i), z = pa.getZ(i);
       const { along, across } = miranteLocal(x, z);
       const R = MIRANTE_RECT;
       const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
       pa.setY(i, heightAt(x, z) - 3 * sstep(0, 300, inside));
+      // variação macro de cor (mata/campo/lote) pra quebrar a repetição da textura
+      const n = 0.5 + 0.5 * Math.sin(x * 0.0016 + 1.7) * Math.sin(z * 0.0013 + 0.4);
+      const n2 = 0.5 + 0.5 * Math.sin(x * 0.00042 - 2.0) * Math.sin(z * 0.00055 + 3.1);
+      const g = 0.72 + n * 0.38 + n2 * 0.12;
+      colors[i * 3] = g * 0.92;
+      colors[i * 3 + 1] = g * 1.05;
+      colors[i * 3 + 2] = g * 0.88;
     }
+    coreGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     coreGeo.computeVertexNormals();
   }
   coreGroundMesh = new THREE.Mesh(
     coreGeo,
-    (coreGroundMat = new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 }))
+    (coreGroundMat = new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1, vertexColors: true }))
   );
   coreGroundMesh.receiveShadow = true;
   scene.add(coreGroundMesh);
@@ -937,6 +973,86 @@ function buildCar() {
 }
 
 // --- Mirante do Soberbo: terreno, floresta, estruturas e Dedo de Deus -----
+function buildFarTerrain() {
+  if (!DEMFAR) return;
+  const center = toWorld(-43.0, -22.60);
+  const W = 84000, H = 69000, SX = 200, SZ = 165;
+  const geo = new THREE.PlaneGeometry(W, H, SX, SZ);
+  geo.rotateX(-Math.PI / 2);
+  const pa = geo.attributes.position;
+  const colors = new Float32Array(pa.count * 3);
+  const cBay = new THREE.Color(0x1a6a8a), cPlain = new THREE.Color(0x6d7f52);
+  const cForest = new THREE.Color(0x3d5c33), cRock = new THREE.Color(0x8a7a68);
+  const col = new THREE.Color();
+  for (let i = 0; i < pa.count; i++) {
+    const wx = pa.getX(i) + center.x, wz = pa.getZ(i) + center.z;
+    const h = demFarHeightAt(wx, wz);
+    let y = (h === null ? -900 : h) - 1.5;
+    if (DEM) {
+      // o anel distante não pode existir onde o DEM fino já cobre: afunda 200 m
+      // dentro da área fina (transição sstep de 400 m a partir da borda)
+      const dx = Math.min(wx - DEM.minX, DEM.minX + (DEM.nx - 1) * DEM.cell - wx);
+      const dz = Math.min(wz - DEM.minZ, DEM.minZ + (DEM.nz - 1) * DEM.cell - wz);
+      const inside = Math.min(dx, dz);
+      y -= 200 * sstep(0, 400, inside);
+    }
+    pa.setY(i, y);
+    const abs = h === null ? 0 : h + DEMFAR.datumElev;
+    if (abs < 5) col.copy(cBay);
+    else if (abs < 150) col.copy(cPlain);
+    else if (abs < 1300) col.copy(cForest);
+    else col.copy(cRock);
+    colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const ft = grassTex.clone();
+  ft.repeat.set(300, 250);
+  ft.needsUpdate = true;
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: ft, vertexColors: true, roughness: 1 }));
+  mesh.position.set(center.x, 0, center.z);
+  scene.add(mesh);
+  const sea = new THREE.Mesh(
+    new THREE.PlaneGeometry(W, H),
+    new THREE.MeshStandardMaterial({ color: 0x146b8a, roughness: 0.18, metalness: 0.05 })
+  );
+  sea.rotation.x = -Math.PI / 2;
+  sea.position.set(center.x, -DEMFAR.datumElev + 2, center.z);
+  scene.add(sea);
+}
+
+function buildMiranteApron() {
+  // faixa de asfalto do estacionamento/terraço encostada na BR-116 (onde o carro nasce)
+  const NA = 12, NC = 7;
+  const positions = [], uvs = [], indices = [];
+  for (let ia = 0; ia <= NA; ia++) {
+    for (let ic = 0; ic <= NC; ic++) {
+      const along = lerp(-62, 58, ia / NA);
+      const across = lerp(4, 56, ic / NC);
+      const p = mirantePt(along, across);
+      positions.push(p.x, terrainHeight(p.x, p.z) + 0.14, p.z);
+      uvs.push(along / 12, across / 12);
+    }
+  }
+  for (let ia = 0; ia < NA; ia++) {
+    for (let ic = 0; ic < NC; ic++) {
+      const a = ia * (NC + 1) + ic, b = a + NC + 1, c = a + 1, d = b + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    ...pbrParams(PBR?.asphalt, asphaltMinorTex),
+    roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide,
+  }));
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
 function buildMiranteTerrain() {
   const R = MIRANTE_RECT, NA = 130, NC = 145;
   const noiseTex = makeTexture(256, (ctx, s) => {
@@ -955,6 +1071,7 @@ function buildMiranteTerrain() {
       const along = lerp(R.a0, R.a1, ia / NA);
       const across = lerp(R.c0, R.c1, ic / NC);
       const p = mirantePt(along, across, 0.07);
+      p.y = terrainHeight(p.x, p.z) + 0.07; // estrada manda no terreno (corredor cut & fill também no patch)
       positions.push(p.x, p.y, p.z);
       uvs.push(along / 25, across / 25);
       const h = heightAtLocal(along, across);
@@ -1301,6 +1418,7 @@ async function init() {
   ]);
   roadFeatures = roadsJson.features;
   await loadDEM();
+  await loadDemFar();
   registerRoads(roadFeatures);
   computeMiranteFrame();
   if (coreGroundMesh) { // terreno base sobre o DEM real, com corredor de corte/aterro das ruas
@@ -1323,6 +1441,7 @@ async function init() {
       if (PBR.grass.nor) { const n = PBR.grass.nor.clone(); n.repeat.set(rep, rep); n.needsUpdate = true; mat.normalMap = n; }
       if (PBR.grass.rough) { const r = PBR.grass.rough.clone(); r.repeat.set(rep, rep); r.needsUpdate = true; mat.roughnessMap = r; }
       mat.roughness = 1;
+      mat.color.set(0xa9c08a); // verde úmido sobre a foto (tira o amarelo seco)
       mat.needsUpdate = true;
     };
     applyGrass(farGroundMat, 380);
@@ -1343,7 +1462,7 @@ async function init() {
   const asphalt = (pred, tex, tint, pbrSet) => {
     const m = new THREE.Mesh(
       buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
-      new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide })
+      new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
     );
     m.receiveShadow = true;
     return m;
@@ -1368,7 +1487,9 @@ async function init() {
 
   for (const m of buildBuildings(buildingsJson.features)) scene.add(m);
 
+  buildFarTerrain();
   buildMiranteTerrain();
+  buildMiranteApron();
   buildMiranteForest();
   buildMiranteStructures();
   buildDedo();
@@ -1383,11 +1504,11 @@ async function init() {
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, 0, carState.z);
   if (spawnView) {
-    const edgeCam = mirantePt(-14, 58, 1.8);
-    camPos.set(edgeCam.x, edgeCam.y, edgeCam.z);
+    const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+    camPos.set(carState.x - fx * 8.0 - MIRANTE.ux * 2.5, heightAt(carState.x, carState.z) + 3.4, carState.z - fz * 8.0 - MIRANTE.uz * 2.5);
   } else {
     const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
-    camPos.set(carState.x - fx * 9.5, heightAt(carState.x, carState.z) + 4.2, carState.z - fz * 9.5);
+    camPos.set(carState.x - fx * 9.5, terrainHeight(carState.x - fx * 9.5, carState.z - fz * 9.5) + 4.2, carState.z - fz * 9.5);
   }
 
   if (!new URLSearchParams(location.search).has('sempos')) try {
@@ -1396,7 +1517,23 @@ async function init() {
     const gtao = new GTAOPass(scene, camera, { width: window.innerWidth, height: window.innerHeight });
     gtao.blendIntensity = 0.55;
     composer.addPass(gtao);
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.15, 0.5, 0.92));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.10, 0.5, 0.95));
+    // correção de cor: saturação leve + sombras úmidas esverdeadas (verde da serra)
+    const grade = new ShaderPass({
+      uniforms: { tDiffuse: { value: null } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: [
+        'uniform sampler2D tDiffuse; varying vec2 vUv;',
+        'void main(){',
+        ' vec4 c = texture2D(tDiffuse, vUv);',
+        ' float lum = dot(c.rgb, vec3(0.299, 0.587, 0.114));',
+        ' c.rgb = mix(vec3(lum), c.rgb, 1.12);',
+        ' c.rgb = mix(c.rgb, c.rgb * vec3(0.94, 1.06, 0.99), (1.0 - lum) * 0.35);',
+        ' gl_FragColor = c;',
+        '}',
+      ].join('\n'),
+    });
+    composer.addPass(grade);
     composer.addPass(new OutputPass());
     console.log('[pos] EffectComposer + GTAO + bloom ativos');
   } catch (e) {
@@ -1478,17 +1615,33 @@ function step(dt) {
   let lookX = carState.x + fx * 5, lookY = carY + 1.1, lookZ = carState.z + fz * 5;
   let desired, camRate = cameraMode === 2 ? 3 : 6;
   if (spawnView && cameraMode === 0) {
-    // câmera na borda do terraço (como a foto do vídeo): vale abaixo,
-    // paredão de pedra à esquerda, horizonte com bruma à direita.
-    // Ao acelerar, ela volta sozinha pra perseguição atrás do carro.
-    desired = mirantePt(-14, 58, 1.8);
-    const lp = mirantePt(160, 850);
-    lookX = lp.x; lookZ = lp.z; lookY = lp.y + 35;
+    // cartão de visita: atrás do carro no terraço, olhando pro vale com ele no quadro.
+    // Ao acelerar, ela volta sozinha pra perseguição.
+    desired = new THREE.Vector3(carState.x - fx * 8.0 - MIRANTE.ux * 2.5, carY + 3.4, carState.z - fz * 8.0 - MIRANTE.uz * 2.5);
+    lookX = carState.x + fx * 55 + MIRANTE.ux * 10;
+    lookZ = carState.z + fz * 55 + MIRANTE.uz * 10;
+    lookY = carY - 12;
     camRate = 2.2;
   } else {
     const dist = cameraMode === 0 ? 9.5 : cameraMode === 1 ? 17 : 7;
     const hgt = cameraMode === 2 ? 26 : 4.2;
     desired = new THREE.Vector3(carState.x - fx * dist, carY + hgt, carState.z - fz * dist);
+    desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 2.0); // câmera nunca enterra na encosta
+    { // encosta convexa entre carro e câmera: encurta até sair do terreno
+      const startY = carY + 1.2;
+      for (let s = 1; s <= 10; s++) {
+        const t = s / 10;
+        const px = lerp(carState.x, desired.x, t), pz = lerp(carState.z, desired.z, t);
+        const py = lerp(startY, desired.y, t);
+        if (py < terrainHeight(px, pz) + 1.5) {
+          const tt = Math.max(0.15, t - 0.1);
+          desired.x = lerp(carState.x, desired.x, tt);
+          desired.z = lerp(carState.z, desired.z, tt);
+          desired.y = lerp(startY, desired.y, tt);
+          break;
+        }
+      }
+    }
   }
   camPos.lerp(desired, 1 - Math.exp(-dt * camRate));
   camera.position.copy(camPos);

@@ -40,7 +40,7 @@ Depois abra http://localhost:8765 — **WASD/setas** dirigir, **Espaço** freio 
 **C** câmera, **R** voltar ao spawn. (Requer internet: Three.js vem de CDN.)
 
 ### Limitações honestas desta parte
-- Relevo real via DEM (`tools/build_dem.py`, grade 30 m): ruas drapeadas com perfil suavizado e corredor de corte/aterro no terreno; perto do Mirante do Soberbo o perfil autoral do vídeo compõe com o DEM.
+- Relevo real via DEM IBGE RJ25 (`tools/build_dem_ibge.py`, grade 15 m; fallback Copernicus em `tools/build_dem.py`): ruas drapeadas com perfil suavizado e corredor de corte/aterro no terreno (a estrada manda); anel externo 90 m até a Baía (`tools/build_dem_far.py`); perto do Mirante do Soberbo o perfil autoral do vídeo compõe com o DEM e há faixa de asfalto do terraço encostada na BR-116.
 - Prédios esparsos (OSM incompleto em Teresópolis) e **sem colisão** ainda.
 - Sem tráfego/pedestres/missões — são partes seguintes.
 
