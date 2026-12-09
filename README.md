@@ -26,6 +26,7 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
 ### Números do recorte (conferidos)
 - 105.173 elementos OSM · 3.245 vias · **890,7 km** de ruas/estradas · 471 POIs nomeados
 - Prédios no OSM: só **951** no recorte inteiro (cobertura esparsa — ver roadmap)
+- Estabelecimentos: **5.197** unificados (OSM + Overture Places, dedupe nome+30 m, encaixe no prédio) — marcadores por categoria clicáveis no jogo (`tools/merge_places.py`, relatório em `reports/estabelecimentos.md`)
 
 Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-centro.svg`.
 

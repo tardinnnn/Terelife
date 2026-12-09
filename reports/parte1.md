@@ -4,7 +4,7 @@
 - Vias: 3245 (890.7 km no recorte)
 - Vias nomeadas (nome ou ref): 1371 (42%)
 - Prédios: 951
-- POIs nomeados: 471
+- POIs nomeados: 493
 - Água (rios/lagos): 99
 
 ## Classes de via

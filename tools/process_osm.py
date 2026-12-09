@@ -219,14 +219,14 @@ def main():
                     "waterway": "lake",
                     "osm_id": el["id"],
                 }))
-            if ("amenity" in tags or "shop" in tags) and tags.get("name"):
+            if ("amenity" in tags or "shop" in tags or "office" in tags or "healthcare" in tags) and tags.get("name"):
                 pois.append(feature("Point", centroid(coords), {
                     "name": tags["name"],
-                    "kind": tags.get("amenity") or tags.get("shop"),
+                    "kind": tags.get("amenity") or tags.get("shop") or tags.get("office") or tags.get("healthcare"),
                     "osm_id": el["id"],
                 }))
         elif el["type"] == "node" and tags.get("name"):
-            kind = tags.get("amenity") or tags.get("shop") or tags.get("tourism") or tags.get("leisure")
+            kind = tags.get("amenity") or tags.get("shop") or tags.get("office") or tags.get("healthcare") or tags.get("tourism") or tags.get("leisure")
             if kind:
                 pois.append(feature("Point", [el["lon"], el["lat"]], {
                     "name": tags["name"],
@@ -242,6 +242,7 @@ def main():
     dump_geojson(filter_core(roads), WEBDATA / "roads_core.geojson")
     dump_geojson(filter_core(buildings), WEBDATA / "buildings_core.geojson")
     dump_geojson(filter_core(water), WEBDATA / "water_core.geojson")
+    dump_geojson(filter_core(pois), WEBDATA / "pois_core.geojson")
 
     top_names = sorted(name_lengths.items(), key=lambda kv: -kv[1])[:15]
     report = [

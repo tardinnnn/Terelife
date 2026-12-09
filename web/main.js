@@ -920,6 +920,69 @@ function buildLamps() {
   scene.add(poles, arms, heads);
 }
 
+// Estabelecimentos (OSM + Overture fundidos): pontos coloridos por categoria, clicáveis
+const PLACE_COLORS = {
+  'Padaria': 0xf4a261, 'Farmácia': 0x2ec4b6, 'Banco': 0x4cc9f0, 'Mercado': 0xffd23f,
+  'Restaurante': 0xff6b6b, 'Saúde': 0xef476f, 'Educação': 0x9b8cf2, 'Igreja': 0xc9a45c,
+  'Hotel': 0x06d6a0, 'Posto': 0x118ab2, 'Loja': 0xff8fab, 'Turismo': 0xffd166,
+  'Lazer': 0x70d68f, 'Oficina': 0xadb5bd, 'Escritório': 0xa2d2ff, 'Serviço': 0xe0e0e0,
+};
+function buildPlacesMarkers(features) {
+  if (!features.length) return;
+  const positions = new Float32Array(features.length * 3);
+  const colors = new Float32Array(features.length * 3);
+  const col = new THREE.Color();
+  features.forEach((f, i) => {
+    const [lon, lat] = f.geometry.coordinates;
+    const w = toWorld(lon, lat);
+    positions[i * 3] = w.x;
+    positions[i * 3 + 1] = terrainHeight(w.x, w.z) + 2.2;
+    positions[i * 3 + 2] = w.z;
+    col.setHex(PLACE_COLORS[f.properties.category] || 0xe0e0e0);
+    colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const dotCanvas = document.createElement('canvas');
+  dotCanvas.width = dotCanvas.height = 64;
+  const dctx = dotCanvas.getContext('2d');
+  dctx.fillStyle = '#ffffff';
+  dctx.beginPath(); dctx.arc(32, 32, 26, 0, 7); dctx.fill();
+  dctx.strokeStyle = 'rgba(10,10,20,0.9)';
+  dctx.lineWidth = 7;
+  dctx.beginPath(); dctx.arc(32, 32, 24, 0, 7); dctx.stroke();
+  const dotTex = new THREE.CanvasTexture(dotCanvas);
+  const points = new THREE.Points(geo, new THREE.PointsMaterial({
+    size: 0.55, map: dotTex, alphaTest: 0.4, vertexColors: true, sizeAttenuation: true,
+  }));
+  scene.add(points);
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.params.Points.threshold = 5;
+  let downX = 0, downY = 0;
+  canvas.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; });
+  canvas.addEventListener('pointerup', (e) => {
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObject(points);
+    const popup = document.getElementById('place-popup');
+    if (hits.length && hits[0].index !== undefined) {
+      const f = features[hits[0].index];
+      popup.querySelector('.pp-name').textContent = f.properties.name;
+      popup.querySelector('.pp-cat').textContent = `${f.properties.category} • ${f.properties.sources.join(' + ')}`;
+      popup.style.display = 'block';
+    } else {
+      popup.style.display = 'none';
+    }
+  });
+}
+
 function buildCar() {
   const car = new THREE.Group();
   const paint = new THREE.MeshStandardMaterial({ color: 0xb81f14, metalness: 0.6, roughness: 0.32 });
@@ -1411,10 +1474,11 @@ let carState = null, car = null, cameraMode = 0;
 let spawnView = !new URLSearchParams(location.search).has('centro'); // borda do terraço; com ?centro, nasce no Centro
 
 async function init() {
-  const [roadsJson, buildingsJson, waterJson] = await Promise.all([
+  const [roadsJson, buildingsJson, waterJson, placesJson] = await Promise.all([
     fetch('./data/roads_core.geojson').then((r) => r.json()),
     fetch('./data/buildings_core.geojson').then((r) => r.json()),
     fetch('./data/water_core.geojson').then((r) => r.json()),
+    fetch('./data/places_core.geojson').then((r) => r.json()).catch(() => ({ features: [] })),
   ]);
   roadFeatures = roadsJson.features;
   await loadDEM();
@@ -1486,6 +1550,7 @@ async function init() {
   scene.add(water);
 
   for (const m of buildBuildings(buildingsJson.features)) scene.add(m);
+  buildPlacesMarkers(placesJson.features || []);
 
   buildFarTerrain();
   buildMiranteTerrain();
@@ -1555,7 +1620,11 @@ const keys = new Set();
 window.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
   keys.add(e.code);
-  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) spawnView = false;
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+    spawnView = false;
+    const popup = document.getElementById('place-popup');
+    if (popup) popup.style.display = 'none';
+  }
   if (e.code === 'KeyR' && carState && car) {
     const spawn = findSpawn();
     carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
