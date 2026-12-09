@@ -16,8 +16,10 @@ Construído por partes, com dados reais — malha viária, prédios e relevo da 
   vídeo de referência — queda de ~200 m pro vale de mata, paredão de pedra (Pedra do
   Elefante) à esquerda subindo ~245 m, crista descendo pra bruma à direita, guardrail,
   estátua da Imperatriz Teresa Cristina, placa e quiosques; ao acelerar, a câmera volta
-  pra perseguição. Visual realista: materiais PBR com sombras e tone mapping ACES,
-  texturas procedurais (asfalto sinalizado, calçadas,
+  pra perseguição. Visual realista: céu físico (Sky) + HDRI do Poly Haven (CC0) como
+  environment, FogExp2, EffectComposer com GTAO + bloom leve + OutputPass (`?sempos`
+  desliga o pós), texturas PBR reais do Poly Haven (asfalto/concreto/grama com
+  normal+roughness; marcações viárias sobre o asfalto), sombras e tone mapping ACES.
   fachadas com janelas, telhados), árvores de rua e mata, postes, carros estacionados,
   nuvens e a Serra dos Órgãos ao fundo.
 

@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -275,6 +282,73 @@ const facadeTexes = [
   facadeTexture({ base: '#cbd3d6', seed: 6 }),
 ];
 
+// --- Texturas PBR reais (Poly Haven, CC0, 1k: diffuse+normal+roughness) ----
+let PBR = null;
+function markingsCanvas(imgTex, major) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  if (imgTex && imgTex.image) {
+    ctx.drawImage(imgTex.image, 0, 0, 512, 512);
+  } else {
+    ctx.fillStyle = '#34373b'; ctx.fillRect(0, 0, 512, 512);
+    speckle(ctx, 512, 3200, ['#2b2e32', '#43474c', '#555b60', '#23262a'], 0.9, 3);
+  }
+  ctx.fillStyle = 'rgba(12,12,20,0.18)';
+  ctx.fillRect(104, 0, 60, 512); ctx.fillRect(348, 0, 60, 512); // trilhas de pneu
+  if (major) {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(16, 0, 14, 512); ctx.fillRect(482, 0, 14, 512);
+    ctx.fillStyle = 'rgba(250,205,60,0.92)';
+    ctx.fillRect(248, 12, 16, 168);
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillRect(250, 20, 12, 132);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+async function loadPBRTextures() {
+  const loader = new THREE.TextureLoader();
+  const load = async (url, srgb) => {
+    try {
+      const t = await loader.loadAsync(url);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 8;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    } catch (e) {
+      console.warn('[pbr] falhou', url);
+      return null;
+    }
+  };
+  const jobs = [];
+  for (const name of ['asphalt_01', 'brushed_concrete', 'grass_ground']) {
+    jobs.push(load(`textures/${name}_diff.jpg`, true));
+    jobs.push(load(`textures/${name}_nor.jpg`, false));
+    jobs.push(load(`textures/${name}_rough.jpg`, false));
+  }
+  const [aD, aN, aR, cD, cN, cR, gD, gN, gR] = await Promise.all(jobs);
+  if (!aD && !cD && !gD) return null;
+  const pack = (d, n, r) => (d ? { diff: d, nor: n || undefined, rough: r || undefined } : null);
+  return {
+    asphalt: { diff: markingsCanvas(aD, false), nor: aN || undefined, rough: aR || undefined },
+    asphaltMajor: { diff: markingsCanvas(aD, true), nor: aN || undefined, rough: aR || undefined },
+    concrete: pack(cD, cN, cR),
+    grass: pack(gD, gN, gR),
+  };
+}
+function pbrParams(set, fallbackMap) {
+  if (!set) return { map: fallbackMap };
+  const o = { map: set.diff };
+  if (set.nor) o.normalMap = set.nor;
+  if (set.rough) o.roughnessMap = set.rough;
+  return o;
+}
+
 // --- Cena, céu, luz --------------------------------------------------------
 const canvas = document.getElementById('game');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -284,30 +358,41 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 0.95;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc2d9e6, 1200, 16000);
+scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00011);
 
-// Céu em gradiente (domo)
+// Céu físico (three/addons Sky); direção do sol compartilhada com a luz principal
+const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
+  1,
+  THREE.MathUtils.degToRad(90 - 52),
+  THREE.MathUtils.degToRad(45)
+);
 {
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: {
-      top: { value: new THREE.Color(0x4f8fc4) },
-      mid: { value: new THREE.Color(0xa9cce0) },
-      horizon: { value: new THREE.Color(0xe2edf0) },
-    },
-    vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: [
-      'uniform vec3 top; uniform vec3 mid; uniform vec3 horizon; varying vec3 vP;',
-      'void main(){ float h = clamp(normalize(vP).y, 0.0, 1.0);',
-      'vec3 c = h < 0.18 ? mix(horizon, mid, h / 0.18) : mix(mid, top, (h - 0.18) / 0.82);',
-      'gl_FragColor = vec4(c, 1.0); }',
-    ].join('\n'),
-  });
-  scene.add(new THREE.Mesh(new THREE.SphereGeometry(16000, 32, 15), skyMat));
+  const sky = new Sky();
+  sky.scale.setScalar(20000);
+  const u = sky.material.uniforms;
+  u.turbidity.value = 6;
+  u.rayleigh.value = 1.8;
+  u.mieCoefficient.value = 0.004;
+  u.mieDirectionalG.value = 0.85;
+  u.sunPosition.value.copy(SUN_DIR);
+  scene.add(sky);
 }
+
+// HDRI do Poly Haven (CC0) como luz ambiente/image-based; se falhar, seguem as luzes atuais
+new RGBELoader().load(
+  'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_48d_partly_cloudy_puresky_1k.hdr',
+  (hdr) => {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromEquirectangular(hdr).texture;
+    hdr.dispose();
+    pmrem.dispose();
+  },
+  undefined,
+  (err) => console.warn('[hdri] nao carregou, seguindo sem ele', err)
+);
 
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 30000);
 
@@ -388,12 +473,13 @@ const clouds = [];
   scene.add(mountains);
 }
 
+let farGroundMat, coreGroundMat;
 // Chão com textura de grama
 {
   const farTex = grassTex.clone(); farTex.repeat.set(380, 380); farTex.needsUpdate = true;
   const far = new THREE.Mesh(
     new THREE.CircleGeometry(15000, 48),
-    new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 })
+    (farGroundMat = new THREE.MeshStandardMaterial({ map: farTex, roughness: 1 }))
   );
   far.rotation.x = -Math.PI / 2; far.position.y = -260; // abaixo do vale do mirante (Baixada ao longe)
   scene.add(far);
@@ -415,7 +501,7 @@ const clouds = [];
   }
   const core = new THREE.Mesh(
     coreGeo,
-    new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 })
+    (coreGroundMat = new THREE.MeshStandardMaterial({ map: coreTex, roughness: 1 }))
   );
   core.receiveShadow = true;
   scene.add(core);
@@ -765,9 +851,9 @@ function buildMiranteTerrain() {
     speckle(ctx, s, 2600, ['#c4c4c4', '#ececec', '#b5b5b5', '#cfd4c8'], 0.7, 2.6);
   });
   const C = {
-    gravel: new THREE.Color(0x8d8578), forest: new THREE.Color(0x39502e),
-    forestLight: new THREE.Color(0x4d663d), rock: new THREE.Color(0x6b5d52),
-    rockLight: new THREE.Color(0x7d7468), scrub: new THREE.Color(0x66704f),
+    gravel: new THREE.Color(0xd8c9a3), forest: new THREE.Color(0x9db38a),
+    forestLight: new THREE.Color(0xc4d6a4), rock: new THREE.Color(0xd8b48f),
+    rockLight: new THREE.Color(0xecd3ac), scrub: new THREE.Color(0xa8c0a0),
   };
   const positions = [], uvs = [], colors = [], indices = [];
   const col = new THREE.Color();
@@ -783,7 +869,7 @@ function buildMiranteTerrain() {
       const inTerrace = along >= -45 && along <= 40 && across >= 12 && across <= 58;
       const patchNoise = 0.5 + 0.5 * Math.sin(along * 0.021 + across * 0.017) * Math.sin(along * 0.008 - across * 0.013);
       if (inTerrace) col.copy(C.gravel);
-      else if (slope > 1.15 || (across > 1240 && h > -30)) col.copy(C.rock).lerp(C.rockLight, 0.35 + 0.3 * Math.sin(along * 0.045 + across * 0.008));
+      else if (slope > 1.5 || (across > 1240 && h > -30)) col.copy(C.rock).lerp(C.rockLight, 0.35 + 0.3 * Math.sin(along * 0.045 + across * 0.008));
       else if (h > 150) col.copy(C.rockLight).lerp(C.scrub, across > 1240 ? patchNoise * 0.18 : patchNoise * 0.45);
       else col.copy(C.forest).lerp(C.forestLight, patchNoise * 0.35); // encosta íngreme do vale também é mata fechada
       colors.push(col.r, col.g, col.b);
@@ -801,7 +887,7 @@ function buildMiranteTerrain() {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: noiseTex, vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.grass, noiseTex), vertexColors: true, roughness: 1, side: THREE.DoubleSide }));
   mesh.receiveShadow = true;
   mesh.castShadow = false;
   scene.add(mesh);
@@ -1097,6 +1183,7 @@ function drawMinimap(st) {
 
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
+let composer = null;
 let carState = null, car = null, cameraMode = 0;
 let spawnView = !new URLSearchParams(location.search).has('centro'); // borda do terraço; com ?centro, nasce no Centro
 
@@ -1109,6 +1196,19 @@ async function init() {
   roadFeatures = roadsJson.features;
   registerRoads(roadFeatures);
   computeMiranteFrame();
+  PBR = await loadPBRTextures();
+  if (PBR && PBR.grass) {
+    const applyGrass = (mat, rep) => {
+      if (!mat) return;
+      const d = PBR.grass.diff.clone(); d.repeat.set(rep, rep); d.needsUpdate = true; mat.map = d;
+      if (PBR.grass.nor) { const n = PBR.grass.nor.clone(); n.repeat.set(rep, rep); n.needsUpdate = true; mat.normalMap = n; }
+      if (PBR.grass.rough) { const r = PBR.grass.rough.clone(); r.repeat.set(rep, rep); r.needsUpdate = true; mat.roughnessMap = r; }
+      mat.roughness = 1;
+      mat.needsUpdate = true;
+    };
+    applyGrass(farGroundMat, 380);
+    applyGrass(coreGroundMat, 170);
+  }
 
   const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
   const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
@@ -1116,22 +1216,22 @@ async function init() {
   // calçadas (faixa de concreto sob o asfalto)
   const sidewalks = new THREE.Mesh(
     buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, (x, z) => heightAt(x, z) + 0.09, 1 / 6),
-    new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.95, side: THREE.DoubleSide })
+    new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
   );
   sidewalks.receiveShadow = true;
   scene.add(sidewalks);
 
-  const asphalt = (pred, tex, tint) => {
+  const asphalt = (pred, tex, tint, pbrSet) => {
     const m = new THREE.Mesh(
       buildRibbons(byClass(pred), widthOf, (x, z) => heightAt(x, z) + 0.12, 1 / 12),
-      new THREE.MeshStandardMaterial({ map: tex, color: tint, roughness: 0.94, side: THREE.DoubleSide })
+      new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide })
     );
     m.receiveShadow = true;
     return m;
   };
-  scene.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xffffff));
-  scene.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xf2f2f2));
-  scene.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d));
+  scene.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
+  scene.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xcccccc, PBR?.asphalt));
+  scene.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d, PBR?.asphalt));
 
   const waterFeatures = waterJson.features.filter((f) => {
     const cs = f.geometry.type === 'Polygon' ? f.geometry.coordinates[0] : f.geometry.coordinates;
@@ -1171,6 +1271,20 @@ async function init() {
     camPos.set(carState.x - fx * 9.5, heightAt(carState.x, carState.z) + 4.2, carState.z - fz * 9.5);
   }
 
+  if (!new URLSearchParams(location.search).has('sempos')) try {
+    composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const gtao = new GTAOPass(scene, camera, { width: window.innerWidth, height: window.innerHeight });
+    gtao.blendIntensity = 0.55;
+    composer.addPass(gtao);
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.15, 0.5, 0.92));
+    composer.addPass(new OutputPass());
+    console.log('[pos] EffectComposer + GTAO + bloom ativos');
+  } catch (e) {
+    console.warn('[pos] pos-processamento indisponivel, render direto', e);
+    composer = null;
+  }
+
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] ${roadFeatures.length} vias, ${buildingsJson.features.length} prédios`);
 }
@@ -1198,6 +1312,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
 });
 
 // --- Loop principal ---------------------------------------------------------
@@ -1260,7 +1375,7 @@ function step(dt) {
   camera.position.copy(camPos);
   camera.lookAt(lookX, lookY, lookZ);
 
-  sun.position.set(carState.x + 700, 1100, carState.z - 450);
+  sun.position.set(carState.x + SUN_DIR.x * 1500, SUN_DIR.y * 1500, carState.z + SUN_DIR.z * 1500);
   sun.target.position.set(carState.x, 0, carState.z);
   sun.target.updateMatrixWorld();
 
@@ -1281,6 +1396,7 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (carState && car) step(dt);
-  renderer.render(scene, camera);
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
 }
 animate();
