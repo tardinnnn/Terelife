@@ -2,6 +2,7 @@
 data/raw/
 # Tiles originais do DEM (regeneráveis com: py tools\build_dem.py)
 data/dem/tiles/
+data/dem/ibge/
 
 __pycache__/
 *.pyc

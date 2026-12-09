@@ -1128,7 +1128,7 @@ function buildMiranteStructures() {
 }
 
 function buildDedo() {
-  const base = toWorld(-42.955, -22.397);
+  const base = toWorld(-43.00793, -22.47137); // cume real do Dedo de Deus (o MDE suaviza a agulha; o cone completa)
   const g = new THREE.Group();
   g.position.set(base.x, 0, base.z);
   const rockMat = new THREE.MeshStandardMaterial({ color: 0x71695f, roughness: 1, flatShading: true });

@@ -1,1 +1,1 @@
-{"cell": 30.0, "nx": 653, "nz": 595, "minX": -11554.85607841593, "minZ": -10842.568000000041, "originLat": -22.4374, "originLon": -42.9777, "datumElev": 952.5667732744478, "west": -43.09, "east": -42.9, "north": -22.34, "south": -22.5}
+{"cell": 15.0, "nx": 1304, "nz": 1188, "minX": -11554.85607841593, "minZ": -10842.568000000041, "originLat": -22.4374, "originLon": -42.9777, "datumElev": 969.0687696098807, "west": -43.09, "east": -42.9, "north": -22.34, "south": -22.5, "source": "IBGE MDE RJ25 (EPSG:32723, 20 m) reamostrado para 15 m; fallback Copernicus onde faltar folha"}
