@@ -16,6 +16,11 @@ manifest como pendentes, e nada é baixado (a API responde 403 sem token).
 Com chave: baixa o arquivo fileType=gltf (zip) do primeiro asset gratuito
 de cada consulta, extrai e atualiza web/assets/blendkit/manifest.json.
 Pra ver no jogo: abrir com ?blendkit na URL.
+
+Alternativa já usada neste repo (sessão logada no navegador): o endpoint
+/api/v1/downloads/<uuid>/ responde 200 com {filePath: CDN assinado do .glb}
+quando recebe ?scene_uuid=<uuid-aleatório> + cookies da sessão — foi assim
+que Cafe Chair, Apt Cafe Table - Round e Street lamp entraram (2026-12).
 """
 import io
 import json

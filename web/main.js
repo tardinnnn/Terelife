@@ -2157,12 +2157,10 @@ async function init() {
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
   car.group.rotation.y = -carState.heading;
-  // props BlenderKit (glTF) no Mirante — só com ?blendkit (assets via tools/blenderkit_fetch.py)
-  if (location.search.includes('blendkit')) {
-    loadBlendkitProps(scene, { x: carState.x, z: carState.z, heading: carState.heading, heightAt })
-      .then((n) => console.log(`[blendkit] ${n} props no Mirante`))
-      .catch(() => {});
-  }
+  // props BlenderKit (glTF) no Mirante — assets via tools/blenderkit_fetch.py
+  loadBlendkitProps(scene, { x: carState.x, z: carState.z, heading: carState.heading, heightAt })
+    .then((n) => { if (n) console.log(`[blendkit] ${n} props no Mirante`); })
+    .catch(() => {});
   // personagem a pé (Fase 1): nasce ao lado do carro, no terraço do Mirante
   player = buildPlayerMesh(SAVE.player.appearance);
   scene.add(player.group);

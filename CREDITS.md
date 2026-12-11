@@ -28,6 +28,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## BlenderKit (props)
+
+Props em `web/assets/blendkit/` — **Cafe Chair**, **Apt Cafe Table - Round** e
+**Street lamp**, da biblioteca [BlenderKit](https://www.blendkit.com)
+(licença royalty-free dos assets), baixados via API/sessão logada com
+`tools/blenderkit_fetch.py` e carregados com Draco em
+`web/src/world/blendkitProps.js`.
+
 ## Demais assets
 
 - Texturas PBR procedurais-baixadas (asfalto/concreto/grama) e HDRI:
