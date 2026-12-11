@@ -510,7 +510,14 @@ function pbrParams(set, fallbackMap) {
 
 // --- Cena, céu, luz --------------------------------------------------------
 const canvas = document.getElementById('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+let renderer = null;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+} catch (e) {
+  const el = document.getElementById('loading');
+  if (el) el.textContent = 'WebGL indisponível neste navegador/dispositivo. Feche outras abas, recarregue (F5) e tente no PC com Chrome/Edge atualizado.';
+  throw e;
+}
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
@@ -2062,6 +2069,14 @@ function drawMinimap(st) {
 
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
+// Se algo travar no boot, o erro aparece na tela em vez de loading infinito
+window.addEventListener('error', () => {
+  if (loadingEl.style.display !== 'none') loadingEl.textContent = 'Algo travou ao carregar — abre o console (F12) e me manda o erro em vermelho.';
+});
+setTimeout(() => {
+  if (window.__terelife && loadingEl.style.display !== 'none') loadingEl.style.display = 'none';
+  else if (loadingEl.style.display !== 'none') loadingEl.textContent = 'Demorou demais — recarrega a página (F5). Se repetir, abre o console (F12) e me manda o erro.';
+}, 20000);
 let composer = null;
 let bloomPass = null;
 // Qualidade adaptativa do pós: 2=full (GTAO+bloom, DPR≤1.5), 1=sem bloom (DPR≤1.25),
@@ -2175,18 +2190,24 @@ async function init() {
     const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
     const initial = [];
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) initial.push(loadChunk(scx + dx, scz + dz));
-    await Promise.all(initial);
+    await Promise.race([
+      Promise.all(initial),
+      new Promise((r) => setTimeout(r, 12000)), // chunk travado não segura o boot; ele streama depois
+    ]);
     if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
     const spawnFeats = [];
     for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
     computeMiranteFrame(spawnFeats);
   }
-  minimapImg = await new Promise((res) => {
-    const im = new Image();
-    im.onload = () => res(im);
-    im.onerror = () => res(null);
-    im.src = './data/minimap.png';
-  });
+  minimapImg = await Promise.race([
+    new Promise((res) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => res(null);
+      im.src = './data/minimap.png';
+    }),
+    new Promise((r) => setTimeout(() => r(null), 3000)),
+  ]);
   npcManager = new NpcManager(scene, {
     terrainHeight,
     events,
@@ -2274,6 +2295,7 @@ async function init() {
     if (!location.search.includes('glb')) openCharSelect(); // primeira vez: escolher o personagem
   }
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
+  loadingEl.style.display = 'none'; // mundo pronto — resto do init é opcional e roda atrás
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
   events.on('player:knockout', () => {
