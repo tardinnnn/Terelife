@@ -11,7 +11,7 @@ export function defaultSave() {
     caramelo: { name: null, affinity: 0, inventory: [] },
     player: {
       appearance: {
-        rocketbox: null, // id do avatar Microsoft Rocketbox escolhido (ver player/rocketbox.js)
+        rocketbox: 'Female_Adult_01', // padrão ao entrar (ver player/rocketbox.js); N troca
         altura: 1.75, build: 1.0, pele: '#c68850',
         cabeloEstilo: 'curto', cabeloCor: '#2b211c',
         camisa: '#2a9d8f', calca: '#2b3a55', sapato: '#222222',

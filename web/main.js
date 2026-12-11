@@ -2288,12 +2288,14 @@ async function init() {
     loadRocketboxClips().catch(() => {});
     loadPedTemplates().catch(() => {});
   }, 4000);
-  if (SAVE.player.appearance.rocketbox) {
-    loadRocketboxForPlayer(SAVE.player.appearance.rocketbox).catch(() => {});
-  } else {
-    tryUpgradeAvatar(); // .glb MakeHuman se houver manifest com ?glb=1; senão segue procedural
-    if (!location.search.includes('glb')) openCharSelect(); // primeira vez: escolher o personagem
+  // padrão ao entrar: Mulher 01 automática (sem abrir o seletor; N troca)
+  if (!SAVE.player.appearance.rocketbox) {
+    SAVE.player.appearance.rocketbox = 'Female_Adult_01';
+    persistSave();
   }
+  loadRocketboxForPlayer(SAVE.player.appearance.rocketbox)
+    .then((ok) => { if (!ok) tryUpgradeAvatar(); })
+    .catch(() => tryUpgradeAvatar());
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   loadingEl.style.display = 'none'; // mundo pronto — resto do init é opcional e roda atrás
   gameState.set('explorando');
