@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Open World</title>
-  <link rel="stylesheet" href="./style.css?v=38" />
+  <link rel="stylesheet" href="./style.css?v=39" />
   <script type="importmap">
     {
       "imports": {
@@ -81,8 +81,27 @@
 
   <div id="place-popup"><div class="pp-name"></div><div class="pp-cat"></div></div>
 
+  <div id="diag-panel">
+    <div class="diag-title">DIAGNÓSTICO <span>(F3 fecha)</span></div>
+    <div id="diag-stats">—</div>
+    <div class="diag-row">
+      <button type="button" data-diag="post">Pós</button>
+      <button type="button" data-diag="gtao">GTAO</button>
+      <button type="button" data-diag="bloom">Bloom</button>
+      <button type="button" data-diag="shadow">Sombras</button>
+      <button type="button" data-diag="traffic">Tráfego</button>
+    </div>
+    <div class="diag-row">
+      <button type="button" data-spawn="mirante">Mirante</button>
+      <button type="button" data-spawn="centro">Centro</button>
+      <button type="button" data-spawn="alto">Alto</button>
+    </div>
+  </div>
+
+  <div id="interact-prompt">F · Entrar no carro</div>
+
   <div id="loading" class="panel">Carregando a cidade…</div>
 
-  <script type="module" src="./main.js?v=38"></script>
+  <script type="module" src="./main.js?v=39"></script>
 </body>
 </html>

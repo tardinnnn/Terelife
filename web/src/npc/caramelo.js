@@ -102,9 +102,12 @@ export class Caramelo {
     this.scene = scene;
     this.deps = deps; // {terrainHeight, roadHeightAt, events}
     this.mesh = buildCarameloMesh(); // procedural até o GLB chegar (fallback)
+    this.mesh.group.visible = false; // nunca os dois modelos: procedural só aparece se o GLB falhar
     scene.add(this.mesh.group);
     this.state = { x: 0, z: 0, y: 0, heading: 0, mode: 'follow', walkPhase: 0, wagPhase: 0, speedNow: 0 };
-    this.loadGlbDog().catch(() => {});
+    this.loadGlbDog()
+      .then((ok) => { if (!ok && !this.mesh.isGlb) this.mesh.group.visible = true; })
+      .catch(() => { if (!this.mesh.isGlb) this.mesh.group.visible = true; });
   }
 
   // Cachorro do BlenderKit (German Shepherd riggado) no lugar do procedural:

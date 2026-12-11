@@ -72,6 +72,14 @@ export class TrafficManager {
         this.cars.splice(i, 1);
         continue;
       }
+      // longe do jogador: atualiza em fatias de 0,3 s (ninguém vê a diferença)
+      let cdt = dt;
+      if (Math.hypot(c.x - focus.x, c.z - focus.z) > 180) {
+        c._acc = (c._acc || 0) + dt;
+        if (c._acc < 0.3) continue;
+        cdt = c._acc;
+        c._acc = 0;
+      }
       const tp = this.targetPoint(c);
       if (!tp) continue;
       const dx = tp.x - c.x, dz = tp.z - c.z;
@@ -85,13 +93,13 @@ export class TrafficManager {
       let diff = desired - c.heading;
       while (diff > Math.PI) diff -= 2 * Math.PI;
       while (diff < -Math.PI) diff += 2 * Math.PI;
-      const maxTurn = 1.1 * dt;
+      const maxTurn = 1.1 * cdt;
       c.heading += THREE.MathUtils.clamp(diff, -maxTurn, maxTurn);
       const targetSpeed = Math.abs(diff) > 0.5 ? 4 : c.cruise;
-      c.speed += (targetSpeed - c.speed) * Math.min(1, dt * 2);
+      c.speed += (targetSpeed - c.speed) * Math.min(1, cdt * 2);
       const fx = Math.sin(c.heading), fz = -Math.cos(c.heading);
-      c.x += fx * c.speed * dt;
-      c.z += fz * c.speed * dt;
+      c.x += fx * c.speed * cdt;
+      c.z += fz * c.speed * cdt;
       const y = this.deps.roadHeightAt(c.x, c.z);
       const yF = this.deps.roadHeightAt(c.x + fx * 1.45, c.z + fz * 1.45);
       const yB = this.deps.roadHeightAt(c.x - fx * 1.45, c.z - fz * 1.45);
@@ -100,7 +108,7 @@ export class TrafficManager {
       c.mesh.group.rotation.x = Math.atan2(yF - yB, 2.9);
       for (const w of c.mesh.wheels) {
         if (w.front) w.pivot.rotation.y = THREE.MathUtils.clamp(diff * 0.6, -0.5, 0.5);
-        w.spinner.rotation.x += (c.speed / 0.34) * dt;
+        w.spinner.rotation.x += (c.speed / 0.34) * cdt;
       }
     }
   }

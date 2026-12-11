@@ -289,7 +289,7 @@ export class NpcManager {
       }
       n.y = this.deps.terrainHeight(n.x, n.z);
       n.walkPhase += speedNow * dt * 1.9;
-      const swing = speedNow > 0 ? Math.sin(n.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0;
+      const swing = (speedNow > 0 ? Math.sin(n.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0) * (dPlayer > 140 ? 0 : 1);
       n.mesh.group.position.set(n.x, n.y, n.z);
       n.mesh.group.rotation.set(0, n.heading, 0);
       n.mesh.legL.rotation.x = swing;

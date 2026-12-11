@@ -1821,7 +1821,8 @@ function buildMiranteForest() {
     trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
     canopies.setColorAt(i, new THREE.Color(pick(greens)));
   });
-  trunks.castShadow = canopies.castShadow = true;
+  trunks.castShadow = true;
+  canopies.castShadow = false; // 3000 copas fora do mapa de sombra: custo sem ganho visual
   scene.add(trunks, canopies);
 }
 
@@ -2116,7 +2117,8 @@ let composer = null;
 let bloomPass = null;
 // Qualidade adaptativa do pós: 2=full (GTAO+bloom, DPR≤1.5), 1=sem bloom (DPR≤1.25),
 // 0=só grade de cor (DPR 1.0), -1=render direto (o modo ?sempos)
-let postLevel = 2;
+let postLevel = 1; // começa sem bloom; o adaptativo sobe se o FPS folgar
+let lastFps = 0, diagOpen = false, diagTimer = null, diagTraffic = true;
 let adaptEvals = 0, goodStreak = 0;
 function applyPostLevel(level) {
   postLevel = THREE.MathUtils.clamp(level, -1, 2);
@@ -2163,6 +2165,7 @@ let rocketboxRig = null; // {rig, holder, baseScale, id} do avatar Rocketbox do 
 let pedTemplates = []; // modelos Rocketbox prontos pra clonar nos pedestres
 let charSelectOpen = false, charPreviewId = null, charLoadToken = 0, previewYaw = 0;
 let previewX = 0, previewY = 0, previewZ = 0; // palco da prévia (longe do carro do spawn)
+let localityFeatures = [];
 let roadGraph = null, roadGraphDirty = true, roadGraphBuiltAt = 0;
 function getRoadGraph() {
   // throttle: dirigir streama bloco toda hora — rebuild completo a cada vez
@@ -2175,6 +2178,41 @@ function getRoadGraph() {
   }
   return roadGraph;
 }
+// Teleporte de teste (F3 / ?spawn=centro|alto|mirante): leva carro+jogador
+// pro lugar (via mais perto se o bloco já carregou) e o streaming corre atrás.
+function teleportToLocality(query) {
+  if (!carState || !playerState) return false;
+  const q = (query || '').toLowerCase();
+  let wx, wz;
+  if (q === 'mirante') {
+    const w = toWorld(SPAWN.lon, SPAWN.lat); wx = w.x; wz = w.z;
+  } else {
+    const f = localityFeatures.find((ft) => ((ft.properties.list_name || ft.properties.name || '').toLowerCase().includes(q)));
+    if (!f) return false;
+    const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]); wx = w.x; wz = w.z;
+  }
+  let px = wx, pz = wz;
+  const pool = nearSegPool(wx, wz);
+  let bestD = Infinity;
+  for (const s of pool) {
+    const r = closestOnSegment(wx, wz, s.ax, s.az, s.bx, s.bz);
+    if (r.dist < bestD) { bestD = r.dist; px = r.x; pz = r.z; carState.heading = Math.atan2(s.bx - s.ax, -(s.bz - s.az)); }
+  }
+  carState.x = px; carState.z = pz; carState.speed = 0; carState.steer = 0;
+  const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+  playerState.x = px - fx * 3.0; playerState.z = pz - fz * 3.0;
+  playerState.y = terrainHeight(playerState.x, playerState.z);
+  playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
+  playerState.heading = Math.atan2(-fx, -fz);
+  controlMode = 'foot';
+  if (player) player.group.visible = true;
+  if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
+  camYaw = playerState.heading;
+  updateChunks();
+  events.emit('player:teleport', { local: query });
+  return true;
+}
+
 let dodgeQueued = false, dodgeT = 0;
 const buildingColliders = new Map(); // chunkKey -> colliders[] (Rapier, só blocos detalhados)
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
@@ -2186,6 +2224,7 @@ async function init() {
     chunkIndex.set(chunkKey(cx, cz), c);
   }
   const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
+  localityFeatures = localitiesJson.features || [];
   await loadDEM();
   await loadDemFar();
   try {
@@ -2336,6 +2375,7 @@ async function init() {
   refreshWeaponMesh();
   initAvatarPanel();
   initCharSelect();
+  initDiagPanel();
   // clipes/templates de pedestres adiados: parse de FBX pesado fora do boot
   setTimeout(() => {
     loadRocketboxClips().catch(() => {});
@@ -2351,6 +2391,8 @@ async function init() {
     .catch(() => tryUpgradeAvatar());
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   loadingEl.style.display = 'none'; // mundo pronto — resto do init é opcional e roda atrás
+  const spawnParam = new URLSearchParams(location.search).get('spawn');
+  if (spawnParam) teleportToLocality(spawnParam);
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
   events.on('player:knockout', () => {
@@ -2418,6 +2460,7 @@ async function init() {
     composer.addPass(grade);
     composer.addPass(new OutputPass());
     console.log('[pos] EffectComposer + GTAO + bloom ativos');
+    applyPostLevel(postLevel);
   } catch (e) {
     console.warn('[pos] pos-processamento indisponivel, render direto', e);
     composer = null;
@@ -2511,6 +2554,7 @@ window.addEventListener('keydown', (e) => {
       events.emit('camera:selfie', { on: selfieMode });
     }
     if (e.code === 'KeyN' && controlMode === 'foot' && !charSelectOpen) openCharSelect();
+    if (e.code === 'F3') { e.preventDefault(); toggleDiag(); }
     if (e.code === 'Escape' && charSelectOpen) closeCharSelect(false);
   }
 });
@@ -2527,6 +2571,7 @@ window.addEventListener('resize', () => {
 const streetEl = document.getElementById('street-name');
 const speedEl = document.getElementById('speed-value');
 const speedPanelEl = document.getElementById('hud-speed');
+const interactPromptEl = document.getElementById('interact-prompt');
 const vitalBarsEl = document.getElementById('vital-bars');
 const vidaBarEl = document.getElementById('vida-bar');
 const staminaBarEl = document.getElementById('stamina-bar');
@@ -2954,6 +2999,52 @@ function closeCharSelect(confirm) {
   }
 }
 
+// --- Painel de diagnóstico (F3) ---------------------------------------------
+function toggleDiag() {
+  diagOpen = !diagOpen;
+  const el = document.getElementById('diag-panel');
+  if (!el) return;
+  el.style.display = diagOpen ? 'block' : 'none';
+  if (diagOpen) {
+    updateDiagPanel();
+    diagTimer = setInterval(updateDiagPanel, 250);
+  } else if (diagTimer) {
+    clearInterval(diagTimer);
+    diagTimer = null;
+  }
+}
+function updateDiagPanel() {
+  const el = document.getElementById('diag-stats');
+  if (!el) return;
+  const info = renderer.info;
+  const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
+  el.textContent =
+    `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós nível ${postLevel} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
+    `draw calls ${info.render.calls} · tris ${(info.render.triangles / 1000).toFixed(0)}k · geom ${info.memory.geometries} · tex ${info.memory.textures}\n` +
+    `heap JS ${heap} MB · blocos ${loadedChunks.size} · NPC ${npcManager?.npcs.length ?? '-'} · ped ${pedManager?.walkers.length ?? '-'} · tráfego ${trafficManager?.cars.length ?? '-'}`;
+  document.querySelectorAll('#diag-panel [data-diag]').forEach((b) => {
+    const k = b.dataset.diag;
+    const on = k === 'post' ? postLevel >= 0 : k === 'gtao' ? !!gtaoPass?.enabled : k === 'bloom' ? !!bloomPass?.enabled : k === 'shadow' ? sun.castShadow : diagTraffic;
+    b.classList.toggle('off', !on);
+  });
+}
+function initDiagPanel() {
+  document.querySelectorAll('#diag-panel [data-diag]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const k = b.dataset.diag;
+      if (k === 'post') applyPostLevel(postLevel >= 0 ? -1 : 1);
+      else if (k === 'gtao' && gtaoPass) gtaoPass.enabled = !gtaoPass.enabled;
+      else if (k === 'bloom' && bloomPass) bloomPass.enabled = !bloomPass.enabled;
+      else if (k === 'shadow') sun.castShadow = !sun.castShadow;
+      else if (k === 'traffic') diagTraffic = !diagTraffic;
+      updateDiagPanel();
+    });
+  });
+  document.querySelectorAll('#diag-panel [data-spawn]').forEach((b) => {
+    b.addEventListener('click', () => teleportToLocality(b.dataset.spawn));
+  });
+}
+
 function carameloBond() {
   SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 1;
 }
@@ -3299,6 +3390,12 @@ function stepCommon(dt) {
   for (const c of clouds) { c.position.x += dt * 3; if (c.position.x > 9000) c.position.x = -9000; }
   waterTex.offset.y -= dt * 0.02;
   if (speedPanelEl) speedPanelEl.style.display = controlMode === 'car' ? 'block' : 'none';
+  if (interactPromptEl) {
+    const nearCar = controlMode === 'foot' && playerState && carState && Math.hypot(playerState.x - carState.x, playerState.z - carState.z) < 4.5;
+    interactPromptEl.style.display = nearCar || controlMode === 'car' ? 'block' : 'none';
+    if (nearCar) interactPromptEl.textContent = 'F · Entrar no carro';
+    else if (controlMode === 'car') interactPromptEl.textContent = 'F · Sair do carro';
+  }
   speedEl.textContent = String(Math.round(Math.abs(controlMode === 'car' ? carState.speed : playerState.speedNow) * 3.6));
   streetTimer -= dt;
   if (streetTimer <= 0) {
@@ -3307,7 +3404,7 @@ function stepCommon(dt) {
   }
   if (combat) combat.update(dt);
   if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ, heading: focusHeading }, controlMode === 'foot');
-  if (trafficManager) trafficManager.update(dt, { x: focusX, z: focusZ });
+  if (trafficManager && diagTraffic) trafficManager.update(dt, { x: focusX, z: focusZ });
   if (pedManager) pedManager.update(dt, { x: focusX, z: focusZ });
   if (caramelo) caramelo.update(dt, {
     playerPos: controlMode === 'car' ? { x: carState.x, z: carState.z } : { x: playerState.x, z: playerState.z },
@@ -3348,6 +3445,7 @@ function animate() {
   const nowMs = performance.now();
   if (nowMs - fpsTime >= 1000) {
     const fps = (fpsFrames * 1000) / Math.max(1, nowMs - fpsTime);
+    lastFps = fps;
     fpsTime = nowMs;
     fpsFrames = 0;
     if (statsEl) {

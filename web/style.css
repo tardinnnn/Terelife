@@ -109,6 +109,36 @@ body.photo-mode #avatar-panel { display: none !important; }
 .cs-actions #cs-cancel { background: rgba(255,255,255,0.14); color: #e8eee9; }
 #av-trocar { width: 100%; margin-top: 8px; font-size: 12px; padding: 7px 10px; }
 
+/* diagnóstico F3 + prompt de interação */
+#diag-panel {
+  position: fixed; top: 16px; right: 16px; width: 258px; z-index: 30; display: none;
+  background: rgba(8, 12, 12, 0.74); border: 1px solid rgba(255,210,63,0.4);
+  border-radius: 10px; padding: 10px 12px; font-size: 11px; color: #dfe8e2;
+  backdrop-filter: blur(6px);
+}
+#diag-panel .diag-title { font-weight: 800; letter-spacing: 1.5px; color: #ffd23f; margin-bottom: 6px; }
+#diag-panel .diag-title span { color: #8fa398; font-weight: 600; letter-spacing: 0; }
+#diag-stats { white-space: pre-line; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.diag-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+.diag-row button {
+  background: rgba(255,210,63,0.92); color: #171204; border: 0; border-radius: 6px;
+  font-size: 11px; font-weight: 700; padding: 5px 9px; cursor: pointer;
+}
+.diag-row button.off { background: rgba(255,255,255,0.14); color: #9fb0a5; }
+#interact-prompt {
+  position: fixed; left: 50%; bottom: 170px; transform: translateX(-50%); z-index: 11; display: none;
+  background: rgba(10,14,18,0.8); border: 1px solid rgba(255,210,63,0.65); border-radius: 999px;
+  padding: 7px 16px; font-size: 13px; font-weight: 700; color: #fff; pointer-events: none;
+}
+body.photo-mode #diag-panel { display: none !important; }
+@media (max-width: 640px) {
+  #minimap { display: none; }
+  #hud-top-left { max-width: 190px; }
+  .game-name { font-size: 15px; }
+  #vital-bars { width: 178px; top: 104px; }
+  #hud-speed { transform: scale(0.8); transform-origin: bottom right; }
+}
+
 #loading {
   left: 50%; top: 50%; transform: translate(-50%, -50%);
   font-size: 15px; padding: 16px 22px;

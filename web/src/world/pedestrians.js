@@ -97,7 +97,7 @@ export class PedestrianManager {
       w.mesh.group.position.set(w.x, w.y, w.z);
       w.mesh.group.rotation.set(0, w.heading, 0);
       if (w.rigMixer) {
-        w.rigMixer.update(dt);
+        if (Math.hypot(w.x - focus.x, w.z - focus.z) < 140) w.rigMixer.update(dt); // longe: congela animação do rig
       } else {
         w.mesh.legL.rotation.x = swing;
         w.mesh.legR.rotation.x = -swing;
