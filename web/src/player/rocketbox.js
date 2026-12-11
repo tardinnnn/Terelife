@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 
 // Avatares Microsoft Rocketbox (MIT — ver CREDITS.md): malhas FBX com esqueleto
@@ -76,6 +77,72 @@ async function loadAvatarRaw(id) {
 }
 
 // Carrega (cache) e clona o modelo já com materiais corrigidos e sem armas.
+// Decima malha skinned por agrupamento espacial fundindo pesos por osso
+// (templates de pedestre: hipoly de ~60k tris → ~15k sem quebrar o rig).
+export function decimateSkinnedGeometry(geo, cell) {
+  const pos = geo.attributes.position;
+  const idxA = geo.attributes.skinIndex;
+  const wA = geo.attributes.skinWeight;
+  if (!pos || !idxA || !wA) return geo;
+  const uv = geo.attributes.uv;
+  const clusters = new Map();
+  const reps = [];
+  const remap = new Uint32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = (Math.floor(x / cell) + 1000) + (Math.floor(y / cell) + 1000) * 4096 + (Math.floor(z / cell) + 1000) * 16777216;
+    let idx = clusters.get(key);
+    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, n: 0, bones: new Map() }); }
+    const rep = reps[idx];
+    rep.x += x; rep.y += y; rep.z += z;
+    if (uv) { rep.u += uv.getX(i); rep.v += uv.getY(i); }
+    for (let k = 0; k < 4; k++) {
+      const b = idxA.getComponent(i, k);
+      const w = wA.getComponent(i, k);
+      if (w > 0) rep.bones.set(b, (rep.bones.get(b) || 0) + w);
+    }
+    rep.n++;
+    remap[i] = idx;
+  }
+  const positions = new Float32Array(reps.length * 3);
+  const uvs = new Float32Array(reps.length * 2);
+  const skinIdx = new Uint16Array(reps.length * 4);
+  const skinW = new Float32Array(reps.length * 4);
+  reps.forEach((rep, i) => {
+    positions[i * 3] = rep.x / rep.n;
+    positions[i * 3 + 1] = rep.y / rep.n;
+    positions[i * 3 + 2] = rep.z / rep.n;
+    uvs[i * 2] = rep.u / rep.n;
+    uvs[i * 2 + 1] = rep.v / rep.n;
+    const top = [...rep.bones.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const sum = top.reduce((a, e) => a + e[1], 0) || 1;
+    top.forEach(([b, w], k) => { skinIdx[i * 4 + k] = b; skinW[i * 4 + k] = w / sum; });
+  });
+  const indices = [];
+  const srcIdx = geo.index ? geo.index.array : null;
+  if (srcIdx) {
+    for (let i = 0; i + 2 < srcIdx.length; i += 3) {
+      const a = remap[srcIdx[i]], b = remap[srcIdx[i + 1]], c = remap[srcIdx[i + 2]];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
+  } else {
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  out.setAttribute('skinIndex', new THREE.BufferAttribute(skinIdx, 4));
+  out.setAttribute('skinWeight', new THREE.BufferAttribute(skinW, 4));
+  out.setIndex(indices);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
 export async function loadRocketboxModel(id) {
   if (!modelCache.has(id)) modelCache.set(id, loadAvatarRaw(id));
   const src = await modelCache.get(id);
@@ -112,13 +179,13 @@ export function normalizeAvatar(model, targetHeight = 1.75) {
 }
 
 const CLIP_FILES = {
-  idle_m: 'm_idle_neutral_01.max.fbx',
-  idle_f: 'f_idle_neutral_01.max.fbx',
-  walk_m: 'm_walk_neutral_01.max.fbx',
-  walk_f: 'f_walk_neutral_01.max.fbx',
-  run_m: 'm_run_neutral_01.max.fbx',
-  run_f: 'f_run_neutral_01.max.fbx',
-  // wave fora do preload: clipe de 1,4 MB sem uso no jogo ainda (emotes depois)
+  idle_m: 'm_idle_neutral_01.glb',
+  idle_f: 'f_idle_neutral_01.glb',
+  walk_m: 'm_walk_neutral_01.glb',
+  walk_f: 'f_walk_neutral_01.glb',
+  run_m: 'm_run_neutral_01.glb',
+  run_f: 'f_run_neutral_01.glb',
+  // wave fora do preload: sem uso no jogo ainda (emotes depois)
 };
 
 // Remove a movimentação da raiz (a pasta _xy traz deslocamento no chão; quem
@@ -134,26 +201,51 @@ function stripClip(clip) {
   return clip;
 }
 
-let clipsPromise = null;
-export function loadRocketboxClips() {
-  if (!clipsPromise) {
-    clipsPromise = (async () => {
-      const loader = new FBXLoader();
+const clipFileCache = new Map();
+export async function loadRocketboxClipFile(file) {
+  if (!clipFileCache.has(file)) {
+    clipFileCache.set(file, (async () => {
+      const gltf = await new GLTFLoader().loadAsync(`./assets/rocketbox/anims-glob/${file}`);
+      const clip = gltf.animations?.[0];
+      return clip ? stripClip(clip.clone()) : null;
+    })());
+  }
+  return clipFileCache.get(file);
+}
+
+const clipsByGender = new Map();
+// Carrega só os clipes do gênero pedido (idle/walk/run) — download sob demanda.
+export function loadRocketboxClips(gender = 'm') {
+  if (!clipsByGender.has(gender)) {
+    clipsByGender.set(gender, (async () => {
       const out = {};
-      await Promise.all(Object.entries(CLIP_FILES).map(async ([key, file]) => {
-        if (key === 'wave_f') return; // só temos o wave masculino baixado
+      for (const stateName of ['idle', 'walk', 'run']) {
+        const key = `${stateName}_${gender}`;
+        const file = CLIP_FILES[key];
+        if (!file) continue;
         try {
-          const fbx = await loader.loadAsync(`./assets/rocketbox/anims/${file}`);
-          const clip = fbx.animations?.[0];
-          if (clip) out[key] = stripClip(clip.clone());
+          const clip = await loadRocketboxClipFile(file);
+          if (clip) out[key] = clip;
         } catch {
           // clipe faltando não derruba o avatar (fica na pose bind)
         }
-      }));
+      }
       return out;
-    })();
+    })());
   }
-  return clipsPromise;
+  return clipsByGender.get(gender);
+}
+
+// Só os walks (pedestres): não baixa idle/run à toa.
+export async function loadRocketboxWalkClips() {
+  const out = {};
+  for (const g of ['m', 'f']) {
+    try {
+      const clip = await loadRocketboxClipFile(CLIP_FILES[`walk_${g}`]);
+      if (clip) out[`walk_${g}`] = clip;
+    } catch {}
+  }
+  return out;
 }
 
 // Clone de pedestre a partir de um template já carregado (src + clips),

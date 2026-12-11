@@ -43,7 +43,15 @@ export class NpcManager {
   spawnOne(focus) {
     const pt = this.deps.pointNear(focus.x, focus.z, 260, 30);
     if (!pt) return;
-    const mesh = buildPlayerMesh(randomAppearance());
+    let mesh = buildPlayerMesh(randomAppearance());
+    let rigMixer = null;
+    const rb = this.deps.makeRocketboxWalker?.();
+    if (rb) {
+      // clone Rocketbox de 1 draw call no lugar das ~20 peças procedurais
+      const dummy = () => new THREE.Group();
+      mesh = { group: rb.group, legL: dummy(), legR: dummy(), armL: dummy(), armR: dummy() };
+      rigMixer = rb.mixer;
+    }
     const y = this.deps.terrainHeight(pt.x, pt.z);
     mesh.group.position.set(pt.x, y, pt.z);
     this.scene.add(mesh.group);
@@ -54,7 +62,7 @@ export class NpcManager {
     star.renderOrder = 25;
     this.scene.add(star);
     this.npcs.push({
-      mesh, star, x: pt.x, z: pt.z, y, heading: Math.random() * 6.28,
+      mesh, star, rigMixer, x: pt.x, z: pt.z, y, heading: Math.random() * 6.28,
       hp: 100, state: 'wander', target: null, aggroT: 0, attackCd: 0,
       dizzyT: 0, fleeT: 0, distT: 0, grabbedT: 0, armT: 0,
       walkPhase: Math.random() * 6, speedNow: 0,
@@ -296,6 +304,10 @@ export class NpcManager {
       n.mesh.legR.rotation.x = -swing;
       n.mesh.armL.rotation.x = -swing * 0.8;
       n.mesh.armR.rotation.x = n.armT > 0 ? -2.2 : swing * 0.8;
+      if (n.rigMixer) {
+        n.rigMixer.timeScale = Math.min(2, Math.max(0.5, speedNow / 1.6));
+        if (dPlayer < 100) n.rigMixer.update(dt);
+      }
       n.speedNow = speedNow;
     }
   }

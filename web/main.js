@@ -22,7 +22,7 @@ import { buildRoadGraph } from './src/world/roadGraph.js';
 import { Caramelo } from './src/npc/caramelo.js';
 import { tryLoadGlbAvatar, applyAppearanceMorphs } from './src/player/avatarGlb.js';
 import {
-  ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips,
+  ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips, loadRocketboxWalkClips, decimateSkinnedGeometry,
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
 import { StorefrontManager, fictionalBrandName } from './src/world/storefront.js';
@@ -357,10 +357,10 @@ function asphaltTexture(major) {
     if (major) {
       ctx.fillStyle = 'rgba(240,240,235,0.75)'; // linhas de borda
       ctx.fillRect(9, 0, 5, s); ctx.fillRect(s - 14, 0, 5, s);
-      ctx.fillStyle = 'rgba(250,205,60,0.85)'; // faixa central tracejada
+      ctx.fillStyle = 'rgba(250,205,60,0.55)'; // faixa central tracejada
       ctx.fillRect(s / 2 - 3, 6, 6, 78);
     } else {
-      ctx.fillStyle = 'rgba(235,235,230,0.35)';
+      ctx.fillStyle = 'rgba(235,235,230,0.25)';
       ctx.fillRect(s / 2 - 2, 10, 4, 60);
     }
   });
@@ -549,7 +549,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.82;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00007);
+scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00005);
 
 // Céu físico (three/addons Sky); direção do sol compartilhada com a luz principal
 const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
@@ -1244,7 +1244,7 @@ function buildMiranteApron() {
 }
 
 // --- Streaming por blocos de 500 m (tools/build_chunks500.py; CHUNK_CELL na seção DEM)
-const FULL_RADIUS = 2, LOAD_RADIUS = 4, UNLOAD_RADIUS = 5; // detalhe ~1 km; menos blocos = menos tris/heap
+const FULL_RADIUS = 2, LOAD_RADIUS = 4, UNLOAD_RADIUS = 4; // detalhe ~1 km; menos blocos = menos tris/heap
 let chunkManifest = null;
 const chunkIndex = new Map();
 const loadedChunks = new Map();
@@ -1917,7 +1917,7 @@ function buildMiranteForest() {
   const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 7); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
   const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x46603c, roughness: 1, flatShading: true, envMapIntensity: 0.35 }), mats.length);
-  const greens = [0x2e4d26, 0x3d5c33, 0x2a4626, 0x48683c, 0x36512e];
+  const greens = [0x27431f, 0x33512a, 0x213a1e, 0x3d5c33, 0x2e4d26];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(it.x, it.y - 0.1, it.z),
@@ -2322,12 +2322,20 @@ async function teleportToLocality(query) {
   }
   // carrega os blocos do destino antes de soltar carro/jogador (senão o snap
   // caía no fallback de blocos distantes e o teleporte "não ia")
+  teleporting = true;
+  loadingEl.textContent = 'Carregando o destino…';
+  loadingEl.style.display = 'block';
   const pcx = Math.floor(wx / CHUNK_CELL), pcz = Math.floor(wz / CHUNK_CELL);
-  const loads = [];
-  for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
-    loads.push(loadChunk(pcx + dx, pcz + dz, Math.max(Math.abs(dx), Math.abs(dz)) <= 2 ? 'full' : 'simple'));
+  // retry até o bloco central do destino estar de pé (o teto de concorrência
+  // faz loadChunk retornar cedo pros excedentes — insistir em ciclos de 0,7 s)
+  const deadline = Date.now() + 10000;
+  while (!loadedChunks.has(chunkKey(pcx, pcz)) && Date.now() < deadline) {
+    const loads = [];
+    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
+      loads.push(loadChunk(pcx + dx, pcz + dz, Math.max(Math.abs(dx), Math.abs(dz)) <= 2 ? 'full' : 'simple'));
+    }
+    await Promise.race([Promise.all(loads), new Promise((r) => setTimeout(r, 700))]);
   }
-  await Promise.race([Promise.all(loads), new Promise((r) => setTimeout(r, 8000))]);
   let px = wx, pz = wz;
   const pool = nearSegPool(wx, wz);
   let bestD = Infinity;
@@ -2348,6 +2356,8 @@ async function teleportToLocality(query) {
   camYaw = playerState.heading;
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   updateChunks();
+  teleporting = false;
+  loadingEl.style.display = 'none';
   events.emit('player:teleport', { local: query });
   return true;
 }
@@ -2439,6 +2449,11 @@ async function init() {
     pointNear: (x, z, r, minR) => randomRoadPointNear(x, z, r, minR),
     onPlayerHit: (dmg) => damagePlayer(dmg),
     dogPos: () => (caramelo ? { x: caramelo.state.x, z: caramelo.state.z } : null),
+    makeRocketboxWalker: () => {
+      if (!pedTemplates.length) return null;
+      const t = pedTemplates[Math.floor(Math.random() * pedTemplates.length)];
+      return cloneRocketboxWalker(t, 1.6 + Math.random() * 0.25);
+    },
   });
   combat = new CombatSystem({
     playerState: null, events, save: SAVE, npcs: npcManager, scene, terrainHeight,
@@ -2542,8 +2557,7 @@ async function init() {
   document.getElementById('mn-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmName(); });
   // clipes/templates de pedestres adiados: parse de FBX pesado fora do boot
   setTimeout(() => {
-    loadRocketboxClips().catch(() => {});
-    loadPedTemplates().catch(() => {});
+    loadPedTemplates().catch(() => {}); // walks sob demanda; clipes do jogador vêm no load do avatar
   }, 4000);
   // padrão ao entrar: Mulher 01 automática (sem abrir o seletor; N troca)
   if (!SAVE.player.appearance.rocketbox) {
@@ -2636,6 +2650,7 @@ async function init() {
     composer.addPass(new OutputPass());
     console.log('[pos] EffectComposer + GTAO + bloom ativos');
     applyPostLevel(postLevel);
+    try { renderer.compile(scene, camera); } catch {} // shaders prontos no loading, sem hitch no F3/play
   } catch (e) {
     console.warn('[pos] pos-processamento indisponivel, render direto', e);
     composer = null;
@@ -3049,7 +3064,7 @@ async function loadRocketboxForPlayer(id) {
   const entry = ROCKETBOX_AVATARS.find((a) => a.id === id);
   if (!entry || !playerState) return false;
   const token = ++charLoadToken;
-  const [model, clips] = await Promise.all([loadRocketboxModel(id), loadRocketboxClips()]);
+  const [model, clips] = await Promise.all([loadRocketboxModel(id), loadRocketboxClips(entry.gender)]);
   if (token !== charLoadToken) return false;
   const app = SAVE.player.appearance;
   if (player) {
@@ -3085,10 +3100,11 @@ async function loadRocketboxForPlayer(id) {
 
 async function loadPedTemplates() {
   const ids = ['Female_Adult_01', 'Female_Adult_02', 'Female_Adult_03', 'Male_Adult_01', 'Male_Adult_02', 'Male_Adult_03'];
-  const clips = await loadRocketboxClips();
+  const clips = await loadRocketboxWalkClips();
   for (const pid of ids) {
     try {
       const src = await loadRocketboxModel(pid);
+      src.traverse((o) => { if (o.isSkinnedMesh) o.geometry = decimateSkinnedGeometry(o.geometry, 0.045); });
       const entry = ROCKETBOX_AVATARS.find((a) => a.id === pid);
       pedTemplates.push({ src, gender: entry.gender, clips });
     } catch {
@@ -3231,6 +3247,7 @@ function initDiagPanel() {
 let mission = null;
 let snackFallback = null; // ponto fixo da barraca (carrinho BK do Mirante) se nada aparecer carregado
 let missionNameOpen = false;
+let teleporting = false;
 let fiscal = null;
 let objectiveTimer = 0;
 
@@ -3581,6 +3598,10 @@ function stepFoot(dt) {
     focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
     return;
   }
+  if (teleporting && playerState) {
+    focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
+    return;
+  }
   if (missionNameOpen && playerState) {
     focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
     return;
@@ -3604,7 +3625,7 @@ function stepFoot(dt) {
     ? updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes, !physics)
     : updatePlayerDrive(playerState, dt, input, terrainHeight, SAVE.player.attributes, !physics);
   if (physics && playerBody && playerCollider) {
-    playerState.vy -= 12 * dt;
+    playerState.vy = Math.max(playerState.vy - 12 * dt, -14);
     playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
     playerController.computeColliderMovement(playerCollider, { x: res.move.x, y: playerState.vy * dt, z: res.move.z });
     const mv = playerController.computedMovement();
