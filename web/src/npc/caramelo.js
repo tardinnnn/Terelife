@@ -111,7 +111,7 @@ export class Caramelo {
   // normaliza pra 0,62 m, vira pro rumo do jogo e anima pernas/cauda pelos ossos.
   async loadGlbDog() {
     const draco = new DRACOLoader();
-    draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+    draco.setDecoderPath('./vendor/examples/jsm/libs/draco/gltf/');
     const loader = new GLTFLoader();
     loader.setDRACOLoader(draco);
     const gltf = await loader.loadAsync('./assets/blendkit/caramelo-dog/caramelo-dog.glb');
@@ -121,7 +121,7 @@ export class Caramelo {
       o.castShadow = true;
       // toque caramelo: aquece levemente o pelo (branco vira creme, tan vira caramelo)
       const mats = Array.isArray(o.material) ? o.material : [o.material];
-      for (const m of mats) m?.color?.multiply(new THREE.Color(1.05, 0.95, 0.82));
+      for (const m of mats) m?.color?.multiply(new THREE.Color(1.14, 0.9, 0.62));
     });
     const yaw = dogForwardYaw(model);
     const box = new THREE.Box3().setFromObject(model);

@@ -27,7 +27,7 @@ import {
 } from './src/player/rocketbox.js';
 import { StorefrontManager } from './src/world/storefront.js';
 import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh } from './src/world/blendkitProps.js';
-import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
+import RAPIER from './vendor/rapier.es.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -671,7 +671,7 @@ let farGroundMat, coreGroundMat, coreGroundMesh;
   far.rotation.x = -Math.PI / 2; far.position.y = -900; // Baixada, ~900 m abaixo do mirante. NÃO subir daqui: acima do DEM fino ele vira uma manta sobre a cidade
   scene.add(far);
 
-  const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(170, 170); coreTex.needsUpdate = true;
+  const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(600, 600); coreTex.needsUpdate = true;
   const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 306, 306);
   coreGeo.rotateX(-Math.PI / 2);
   { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
@@ -1207,7 +1207,7 @@ function buildMiranteApron() {
       const across = lerp(4, 56, ic / NC);
       const p = mirantePt(along, across);
       positions.push(p.x, terrainHeight(p.x, p.z) + 0.14, p.z);
-      uvs.push(along / 12, across / 12);
+      uvs.push(along / 6, across / 6);
     }
   }
   for (let ia = 0; ia < NA; ia++) {
@@ -1222,7 +1222,7 @@ function buildMiranteApron() {
   geo.setIndex(indices);
   geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-    ...pbrParams(PBR?.asphalt, asphaltMinorTex),
+    ...pbrParams(PBR?.concrete, concreteTex),
     roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide,
   }));
   mesh.receiveShadow = true;
@@ -1796,7 +1796,7 @@ function buildMiranteTerrain() {
 function buildMiranteForest() {
   const mats = [];
   let attempts = 0;
-  while (mats.length < 6000 && attempts < 26000) {
+  while (mats.length < 3000 && attempts < 13000) {
     attempts++;
     const along = rand(-1150, 1500);
     const across = Math.random() < 0.55 ? rand(62, 520) : rand(-500, 2350); // faixa logo abaixo da borda: mata mais densa
@@ -1809,10 +1809,10 @@ function buildMiranteForest() {
   }
   if (!mats.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
-  const canopyGeo = new THREE.IcosahedronGeometry(1.8, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.8, 0);
+  const canopyGeo = new THREE.IcosahedronGeometry(1.8, 0); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.8, 0);
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
   const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
-  const greens = [0x3d5c33, 0x4a6b3c, 0x36512e, 0x55794a, 0x43643a];
+  const greens = [0x2e4d26, 0x3d5c33, 0x2a4626, 0x48683c, 0x36512e];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
       new THREE.Vector3(it.x, it.y - 0.1, it.z),
@@ -2243,7 +2243,7 @@ async function init() {
       const im = new Image();
       im.onload = () => res(im);
       im.onerror = () => res(null);
-      im.src = './data/minimap.png';
+      im.src = './data/minimap.jpg';
     }),
     new Promise((r) => setTimeout(() => r(null), 3000)),
   ]);
@@ -2298,6 +2298,20 @@ async function init() {
   renderMinimapBase();
   car = buildCar();
   scene.add(car.group);
+  // visual do carro do jogador vira o GLB do kit quando ele carregar (fallback: caixas)
+  loadCityKit().then(() => {
+    const bk = makeCityKitCarMesh();
+    if (!bk) return;
+    for (const child of [...car.group.children]) {
+      car.group.remove(child);
+      child.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+      });
+    }
+    for (const child of [...bk.group.children]) car.group.add(child);
+    car.wheels = [];
+  }).catch(() => {});
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
@@ -2512,6 +2526,7 @@ window.addEventListener('resize', () => {
 // --- Loop principal ---------------------------------------------------------
 const streetEl = document.getElementById('street-name');
 const speedEl = document.getElementById('speed-value');
+const speedPanelEl = document.getElementById('hud-speed');
 const vitalBarsEl = document.getElementById('vital-bars');
 const vidaBarEl = document.getElementById('vida-bar');
 const staminaBarEl = document.getElementById('stamina-bar');
@@ -3283,6 +3298,7 @@ function stepCommon(dt) {
   sun.target.updateMatrixWorld();
   for (const c of clouds) { c.position.x += dt * 3; if (c.position.x > 9000) c.position.x = -9000; }
   waterTex.offset.y -= dt * 0.02;
+  if (speedPanelEl) speedPanelEl.style.display = controlMode === 'car' ? 'block' : 'none';
   speedEl.textContent = String(Math.round(Math.abs(controlMode === 'car' ? carState.speed : playerState.speedNow) * 3.6));
   streetTimer -= dt;
   if (streetTimer <= 0) {

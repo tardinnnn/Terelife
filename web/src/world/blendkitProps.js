@@ -33,7 +33,7 @@ let sharedLoader = null;
 function makeLoader() {
   if (sharedLoader) return sharedLoader;
   const draco = new DRACOLoader();
-  draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+  draco.setDecoderPath('./vendor/examples/jsm/libs/draco/gltf/');
   const loader = new GLTFLoader();
   loader.setDRACOLoader(draco);
   sharedLoader = loader;
@@ -236,14 +236,14 @@ const SLOTS = [
 
 // Detalhes de cidade da citykit no entorno do Mirante (banco, lixeira, ciclovia, carrinho)
 const CITY_SLOTS = [
-  { key: 'bench', dx: -3.2, dz: 4.2, ry: 0.5, targetH: 0.85 },
-  { key: 'bin', dx: -2.4, dz: 3.4, ry: 0, targetH: 0.7 },
-  { key: 'bikeRack', dx: -4.6, dz: 0.8, ry: 0.15, targetH: 0.8 },
-  { key: 'bicycle', dx: -4.6, dz: 1.15, ry: 0.15, targetH: 1.05 },
+  { key: 'bench', dx: -2.8, dz: 4.2, ry: 0.5, targetH: 0.85 },
+  { key: 'bin', dx: -2.2, dz: 3.4, ry: 0, targetH: 0.7 },
+  { key: 'bikeRack', dx: -3.6, dz: 0.8, ry: 0.15, targetH: 0.8 },
+  { key: 'bicycle', dx: -3.6, dz: 1.15, ry: 0.15, targetH: 1.05 },
   { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
   { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
-  { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2 },
-  { key: 'tree', dx: 8.0, dz: 9.0, ry: 2.4, targetH: 5.2 },
+  { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2, tint: [0.72, 1.06, 0.66] },
+  { key: 'tree', dx: 8.0, dz: 9.0, ry: 2.4, targetH: 5.2, tint: [0.72, 1.06, 0.66] },
 ];
 
 // anchor: {x, z, heading (carro: fx=sin, fz=-cos), heightAt(x,z)}
@@ -254,6 +254,13 @@ export async function loadBlendkitProps(scene, anchor) {
 
   const placeClone = (srcScene, s) => {
     const { obj, box } = normalizedClone(srcScene, s.targetH);
+    if (s.tint) {
+      obj.traverse((o) => {
+        if (!o.isMesh) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) m?.color?.multiply(new THREE.Color(s.tint[0], s.tint[1], s.tint[2]));
+      });
+    }
     const size = box.getSize(new THREE.Vector3());
     const k = size.y > 0.001 ? s.targetH / size.y : 1;
     const px = anchor.x + rx * s.dx + fx * s.dz;

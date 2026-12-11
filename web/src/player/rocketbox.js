@@ -118,8 +118,7 @@ const CLIP_FILES = {
   walk_f: 'f_walk_neutral_01.max.fbx',
   run_m: 'm_run_neutral_01.max.fbx',
   run_f: 'f_run_neutral_01.max.fbx',
-  wave_m: 'm_wave_01.max.fbx',
-  wave_f: 'f_wave_01.max.fbx',
+  // wave fora do preload: clipe de 1,4 MB sem uso no jogo ainda (emotes depois)
 };
 
 // Remove a movimentação da raiz (a pasta _xy traz deslocamento no chão; quem

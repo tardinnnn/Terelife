@@ -1,6 +1,6 @@
 """Gera o PNG do minimapa (cidade inteira): hillshade do DEM distante + ruas + água.
 
-Uso:  py tools\\build_minimap.py   ->  web/data/minimap.png (2048x2048)
+Uso:  py tools\\build_minimap.py   ->  web/data/minimap.jpg (2048x2048)
 """
 import json
 import math
@@ -67,9 +67,9 @@ def main():
             if len(line) > 1:
                 draw.line([px(c[0], c[1]) for c in line], fill=color, width=width)
 
-    out = ROOT / "web" / "data" / "minimap.png"
+    out = ROOT / "web" / "data" / "minimap.jpg"
     out.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out, optimize=True)
+    img.save(out, quality=84, optimize=True)
     print(f"[minimap] {out} {out.stat().st_size/1e6:.1f} MB")
     return 0
 
