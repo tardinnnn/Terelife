@@ -1,0 +1,183 @@
+import * as THREE from 'three';
+import { buildPlayerMesh } from '../player/player.js';
+
+// NPCs genéricos (Fase 2, GDD 4.2/4.11): placeholders low-poly com IA básica
+// (vagar pela rua, perseguir/fugir) e nocaute cômico com estrelinhas. Sem Rapier por ora.
+
+let starTex = null;
+function getStarTexture() {
+  if (starTex) return starTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.translate(64, 64);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? 52 : 23;
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#ffd23f';
+  ctx.fill();
+  ctx.strokeStyle = '#111111';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  starTex = new THREE.CanvasTexture(c);
+  starTex.colorSpace = THREE.SRGBColorSpace;
+  return starTex;
+}
+
+const TRIBE_COLORS = [0xe63946, 0x2a9d8f, 0x3a86ff, 0xffbe0b, 0x8338ec, 0xfb5607, 0x606c38];
+
+export class NpcManager {
+  constructor(scene, deps) {
+    this.scene = scene;
+    this.deps = deps; // {terrainHeight, events, pointNear(x,z,r,minR), onPlayerHit(dmg)}
+    this.npcs = [];
+    this.spawnTimer = 0;
+  }
+
+  spawnOne(focus) {
+    const pt = this.deps.pointNear(focus.x, focus.z, 260, 30);
+    if (!pt) return;
+    const mesh = buildPlayerMesh({ tronco: TRIBE_COLORS[Math.floor(Math.random() * TRIBE_COLORS.length)] });
+    const y = this.deps.terrainHeight(pt.x, pt.z);
+    mesh.group.position.set(pt.x, y, pt.z);
+    this.scene.add(mesh.group);
+    const star = new THREE.Sprite(new THREE.SpriteMaterial({ map: getStarTexture(), transparent: true, depthTest: false }));
+    star.scale.set(1.3, 1.3, 1);
+    star.position.set(pt.x, y + 2.3, pt.z);
+    star.visible = false;
+    star.renderOrder = 25;
+    this.scene.add(star);
+    this.npcs.push({
+      mesh, star, x: pt.x, z: pt.z, y, heading: Math.random() * 6.28,
+      hp: 100, state: 'wander', target: null, aggroT: 0, attackCd: 0,
+      dizzyT: 0, fleeT: 0, armT: 0, walkPhase: Math.random() * 6, speedNow: 0,
+    });
+  }
+
+  removeNpc(i) {
+    const n = this.npcs[i];
+    this.scene.remove(n.mesh.group);
+    this.scene.remove(n.star);
+    n.star.material.dispose();
+    this.npcs.splice(i, 1);
+  }
+
+  // Acerto em arco à frente de `from` (heading = rotação Y do mesh do jogador).
+  tryHit(from, dmg, range, knock) {
+    const fx = -Math.sin(from.heading), fz = -Math.cos(from.heading);
+    let best = null, bestD = range;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy') continue;
+      const dx = n.x - from.x, dz = n.z - from.z;
+      const d = Math.hypot(dx, dz);
+      if (d > range || d < 0.05) continue;
+      if ((dx * fx + dz * fz) / d < 0.35) continue;
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    if (!best) return false;
+    best.hp -= dmg;
+    best.x += fx * knock;
+    best.z += fz * knock;
+    if (best.hp <= 0) {
+      best.state = 'dizzy';
+      best.dizzyT = 5;
+      best.star.visible = true;
+      best.mesh.group.rotation.x = -1.35;
+      this.deps.events.emit('player:knockout', {});
+    } else {
+      best.state = 'chase';
+      best.aggroT = 10;
+    }
+    return true;
+  }
+
+  update(dt, focus, onFoot) {
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      this.spawnTimer = 1.5;
+      if (this.npcs.length < 14) this.spawnOne(focus);
+    }
+    for (let i = this.npcs.length - 1; i >= 0; i--) {
+      const n = this.npcs[i];
+      const dPlayer = Math.hypot(n.x - focus.x, n.z - focus.z);
+      if (dPlayer > 380) {
+        this.removeNpc(i);
+        continue;
+      }
+      n.attackCd = Math.max(0, n.attackCd - dt);
+      n.armT = Math.max(0, n.armT - dt);
+
+      if (n.state === 'dizzy') {
+        n.dizzyT -= dt;
+        n.star.position.set(n.x, n.y + 1.1, n.z);
+        n.mesh.group.position.set(n.x, n.y + 0.15, n.z);
+        n.speedNow = 0;
+        if (n.dizzyT <= 0) {
+          n.state = 'flee';
+          n.fleeT = 8;
+          n.mesh.group.rotation.x = 0;
+          n.star.visible = false;
+          n.hp = 60;
+        }
+        continue;
+      }
+
+      let tx = null, tz = null, speed = 1.6;
+      if (n.state === 'chase' && onFoot) {
+        tx = focus.x; tz = focus.z; speed = 3.3;
+        n.aggroT -= dt;
+        if (n.aggroT <= 0) n.state = 'wander';
+        if (dPlayer < 1.6 && n.attackCd <= 0) {
+          n.attackCd = 1.3;
+          n.armT = 0.3;
+          this.deps.onPlayerHit(8);
+        }
+      } else if (n.state === 'flee') {
+        n.fleeT -= dt;
+        speed = 4.2;
+        const ax = n.x - focus.x, az = n.z - focus.z;
+        const al = Math.hypot(ax, az) || 1;
+        tx = n.x + (ax / al) * 30;
+        tz = n.z + (az / al) * 30;
+        if (n.fleeT <= 0) n.state = 'wander';
+      } else {
+        n.state = 'wander';
+        if (!n.target || Math.hypot(n.target.x - n.x, n.target.z - n.z) < 2.5) {
+          n.target = this.deps.pointNear(n.x, n.z, 70, 5) || { x: n.x, z: n.z };
+        }
+        tx = n.target.x; tz = n.target.z; speed = 1.6;
+      }
+
+      const dx = tx - n.x, dz = tz - n.z;
+      const dist = Math.hypot(dx, dz);
+      let speedNow = 0;
+      if (dist > 0.4) {
+        const step = Math.min(dist, speed * dt);
+        n.x += (dx / dist) * step;
+        n.z += (dz / dist) * step;
+        speedNow = step / Math.max(dt, 0.001);
+        const target = Math.atan2(-dx, -dz);
+        let diff = target - n.heading;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        n.heading += diff * Math.min(1, dt * 8);
+      }
+      n.y = this.deps.terrainHeight(n.x, n.z);
+      n.walkPhase += speedNow * dt * 1.9;
+      const swing = speedNow > 0 ? Math.sin(n.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0;
+      n.mesh.group.position.set(n.x, n.y, n.z);
+      n.mesh.group.rotation.set(0, n.heading, 0);
+      n.mesh.legL.rotation.x = swing;
+      n.mesh.legR.rotation.x = -swing;
+      n.mesh.armL.rotation.x = -swing * 0.8;
+      n.mesh.armR.rotation.x = n.armT > 0 ? -2.2 : swing * 0.8;
+      n.speedNow = speedNow;
+    }
+  }
+}

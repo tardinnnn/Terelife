@@ -14,6 +14,9 @@ import { gameState } from './src/core/state.js';
 import { SAVE, persistSave } from './src/core/save.js';
 import { gameClock } from './src/core/time.js';
 import { buildPlayerMesh, createPlayerState, updatePlayer } from './src/player/player.js';
+import { NpcManager } from './src/npc/npc.js';
+import { CombatSystem } from './src/combat/combat.js';
+import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -1530,6 +1533,27 @@ async function loadChunk(cx, cz, mode = 'full') {
     const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
     if (distCheb <= 2 && mode === 'full') {
       for (const m of buildBuildings(bFeats)) group.add(m);
+      if (physics) {
+        const cols = [];
+        for (const bf of bFeats) {
+          const ring = bf.geometry.coordinates[0];
+          let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+          for (const [lon, lat] of ring) {
+            if (lon < minLon) minLon = lon;
+            if (lon > maxLon) maxLon = lon;
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+          }
+          const c1 = toWorld(minLon, minLat), c2 = toWorld(maxLon, maxLat);
+          const cxm = (c1.x + c2.x) / 2, czm = (c1.z + c2.z) / 2;
+          const bh = Math.max(2.6, bf.properties.height_m || 4);
+          cols.push(physics.createCollider(
+            RAPIER.ColliderDesc.cuboid(Math.max(0.4, Math.abs(c2.x - c1.x) / 2), bh / 2, Math.max(0.4, Math.abs(c2.z - c1.z) / 2))
+              .setTranslation(cxm, terrainHeight(cxm, czm) + bh / 2, czm)
+          ));
+        }
+        buildingColliders.set(key, cols);
+      }
     } else {
       buildSimpleBuildings(bFeats, group);
     }
@@ -1556,6 +1580,10 @@ function unloadChunk(key) {
   const ch = loadedChunks.get(key);
   if (!ch) return;
   DEMTILE_CACHE.delete(key);
+  if (physics) {
+    for (const col of buildingColliders.get(key) || []) physics.removeCollider(col);
+    buildingColliders.delete(key);
+  }
   removeSegsFromGrid(ch.segs);
   ch.group.traverse((o) => {
     if (o.geometry) o.geometry.dispose();
@@ -1979,6 +2007,11 @@ let controlMode = 'foot';
 let player = null, playerState = null;
 let camYaw = 0, camPitch = 0.35;
 let focusX = 0, focusZ = 0, focusHeading = 0;
+let physics = null, playerBody = null, playerCollider = null, playerController = null;
+let carBody = null, carCollider = null;
+let npcManager = null, combat = null;
+let dodgeQueued = false, dodgeT = 0;
+const buildingColliders = new Map(); // chunkKey -> colliders[] (Rapier, só blocos detalhados)
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
@@ -1990,6 +2023,21 @@ async function init() {
   const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
   await loadDEM();
   await loadDemFar();
+  try {
+    await RAPIER.init();
+    physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    playerController = physics.createCharacterController(0.25);
+    playerController.setMaxSlopeClimbAngle?.(0.9);
+    playerController.enableAutostep?.(0.6, 0.25, false);
+    playerBody = physics.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -500, 0));
+    playerCollider = physics.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.35), playerBody);
+    carBody = physics.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+    carCollider = physics.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.75, 2.2), carBody);
+    console.log('[rapier] mundo fisico criado (colisores de predios por bloco detalhado)');
+  } catch (e) {
+    console.warn('[rapier] indisponivel, modo cinematico', e);
+    physics = null;
+  }
   // (registro de ruas e relevo por bloco: ver loadChunk/redisplaceCoreRect)
   PBR = await loadPBRTextures();
   if (PBR && PBR.grass) {
@@ -2024,6 +2072,16 @@ async function init() {
     im.onerror = () => res(null);
     im.src = './data/minimap.png';
   });
+  npcManager = new NpcManager(scene, {
+    terrainHeight,
+    events,
+    pointNear: (x, z, r, minR) => randomRoadPointNear(x, z, r, minR),
+    onPlayerHit: (dmg) => damagePlayer(dmg),
+  });
+  combat = new CombatSystem({ playerState: null, events, save: SAVE, npcs: npcManager });
+  canvas.addEventListener('pointerdown', (e) => { if (controlMode === 'foot' && combat) combat.mouseDown(e.button); });
+  canvas.addEventListener('pointerup', (e) => { if (controlMode === 'foot' && combat) combat.mouseUp(e.button); });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   registerPlaceClick();
 
   buildLocalityLabels(localitiesJson.features || []);
@@ -2050,6 +2108,7 @@ async function init() {
     const fx0 = Math.sin(carState.heading), fz0 = -Math.cos(carState.heading);
     const px = carState.x - fx0 * 3.0, pz = carState.z - fz0 * 3.0;
     playerState = createPlayerState(px, pz, terrainHeight(px, pz), Math.atan2(-fx0, -fz0));
+    if (combat) combat.deps.playerState = playerState;
     player.group.position.set(px, playerState.y, pz);
     player.group.rotation.y = playerState.heading;
   }
@@ -2113,6 +2172,9 @@ async function init() {
     events, gameState, SAVE, gameClock, persistSave,
     get controlMode() { return controlMode; },
     get playerState() { return playerState; },
+    get physics() { return physics; },
+    get npcManager() { return npcManager; },
+    get combat() { return combat; },
   };
 }
 
@@ -2150,6 +2212,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyC' && controlMode === 'foot' && playerState) playerState.crouch = !playerState.crouch;
   if (e.code === 'KeyF') toggleVehicle();
   if (e.code === 'KeyE' && controlMode === 'foot') interactNearest();
+  if (e.code === 'KeyK' && controlMode === 'foot' && combat) combat.kick();
+  if (e.code === 'KeyL' && controlMode === 'foot') dodgeQueued = true;
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('resize', () => {
@@ -2163,6 +2227,9 @@ window.addEventListener('resize', () => {
 // --- Loop principal ---------------------------------------------------------
 const streetEl = document.getElementById('street-name');
 const speedEl = document.getElementById('speed-value');
+const vitalBarsEl = document.getElementById('vital-bars');
+const vidaBarEl = document.getElementById('vida-bar');
+const staminaBarEl = document.getElementById('stamina-bar');
 const clock = new THREE.Clock();
 let streetTimer = 0, minimapTimer = 0;
 const camPos = new THREE.Vector3(0, 6, 12);
@@ -2208,6 +2275,7 @@ function stepCar(dt) {
     if (w.front) w.pivot.rotation.y = carState.steer;
     w.spinner.rotation.x += (carState.speed / 0.34) * dt;
   }
+  syncCarBody();
 
   let lookX = carState.x + fx * 5, lookY = carY + 1.1, lookZ = carState.z + fz * 5;
   let desired, camRate = cameraMode === 2 ? 3 : 6;
@@ -2253,6 +2321,60 @@ function stepCar(dt) {
 
 }
 
+function syncCarBody() {
+  if (!physics || !carBody) return;
+  const y = roadHeightAt(carState.x, carState.z);
+  carBody.setNextKinematicTranslation({ x: carState.x, y: y + 0.75, z: carState.z });
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(car.group.rotation.x, car.group.rotation.y, 0, 'YXZ'));
+  carBody.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+}
+
+function randomRoadPointNear(cx, cz, maxR, minR = 0) {
+  // sorteia dos segmentos dos blocos vizinhos ao ponto (senão quase nunca cai perto)
+  const pcx = Math.floor(cx / CHUNK_CELL), pcz = Math.floor(cz / CHUNK_CELL);
+  const nearSegs = [];
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const ch = loadedChunks.get(chunkKey(pcx + dx, pcz + dz));
+      if (ch) nearSegs.push(...ch.segs);
+    }
+  }
+  const pool = nearSegs.length ? nearSegs : [...loadedChunks.values()].flatMap((ch) => ch.segs);
+  if (!pool.length) return null;
+  for (let a = 0; a < 24; a++) {
+    const seg = pool[Math.floor(Math.random() * pool.length)];
+    const t = Math.random();
+    const side = Math.random() > 0.5 ? 1 : -1;
+    const dx = seg.bx - seg.ax, dz = seg.bz - seg.az;
+    const L = Math.max(0.001, seg.len);
+    const x = seg.ax + dx * t + (-dz / L) * side * (seg.width / 2 + 1.6);
+    const z = seg.az + dz * t + (dx / L) * side * (seg.width / 2 + 1.6);
+    const d = Math.hypot(x - cx, z - cz);
+    if (d >= minR && d <= maxR) return { x, z };
+  }
+  return null;
+}
+
+function damagePlayer(dmg) {
+  if (combat && combat.blocking) {
+    events.emit('combat:blocked', {});
+    return;
+  }
+  const attrs = SAVE.player.attributes;
+  attrs.vida = Math.max(0, attrs.vida - dmg);
+  events.emit('player:hurt', { dmg, vida: attrs.vida });
+  if (attrs.vida <= 0) {
+    attrs.vida = 50;
+    events.emit('player:down', {});
+    const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+    playerState.x = carState.x - fx * 3.0;
+    playerState.z = carState.z - fz * 3.0;
+    playerState.y = terrainHeight(playerState.x, playerState.z);
+    playerState.vy = 0;
+    if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
+  }
+}
+
 function stepFoot(dt) {
   const input = {
     f: keys.has('KeyW') || keys.has('ArrowUp'),
@@ -2263,7 +2385,34 @@ function stepFoot(dt) {
     jump: keys.has('Space'),
     crouch: playerState.crouch,
   };
-  const res = updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes);
+  input.block = !!(combat && combat.blocking);
+  input.dodge = dodgeQueued;
+  dodgeQueued = false;
+  const res = updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes, !physics);
+  if (physics && playerBody && playerCollider) {
+    playerState.vy -= 12 * dt;
+    playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
+    playerController.computeColliderMovement(playerCollider, { x: res.move.x, y: playerState.vy * dt, z: res.move.z });
+    const mv = playerController.computedMovement();
+    playerState.x += mv.x;
+    playerState.z += mv.z;
+    playerState.y += mv.y;
+    const gy = terrainHeight(playerState.x, playerState.z);
+    if (playerState.y <= gy) {
+      playerState.y = gy;
+      if (playerState.vy < 0) playerState.vy = 0;
+      playerState.grounded = true;
+    } else {
+      playerState.grounded = false;
+    }
+    playerBody.setNextKinematicTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z });
+    syncCarBody();
+    physics.step();
+    const tp = playerBody.translation();
+    playerState.x = tp.x;
+    playerState.z = tp.z;
+    playerState.y = tp.y - 0.9;
+  }
   player.group.position.set(playerState.x, playerState.y, playerState.z);
   player.group.rotation.y = playerState.heading;
   player.group.scale.set(1, playerState.crouch ? 0.78 : 1, 1);
@@ -2271,6 +2420,13 @@ function stepFoot(dt) {
   player.legR.rotation.x = -res.swing;
   player.armL.rotation.x = -res.swing * 0.8;
   player.armR.rotation.x = res.swing * 0.8;
+  if (combat && combat.armT > 0) player.armR.rotation.x = -2.1;
+  if (res.dodging) dodgeT = 0.35;
+  if (dodgeT > 0) {
+    dodgeT -= dt;
+    player.group.rotation.x = (1 - Math.max(0, dodgeT) / 0.35) * Math.PI * 2;
+    if (dodgeT <= 0) player.group.rotation.x = 0;
+  }
   // carro parado desacelera sozinho
   car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
   car.group.rotation.y = -carState.heading;
@@ -2317,6 +2473,7 @@ function toggleVehicle() {
     if (Math.hypot(playerState.x - carState.x, playerState.z - carState.z) > 4.5) return;
     controlMode = 'car';
     player.group.visible = false;
+    if (physics && playerBody) playerBody.setTranslation({ x: carState.x, y: -500, z: carState.z }, true);
     spawnView = false;
     events.emit('player:enterVehicle', {});
   } else {
@@ -2329,6 +2486,7 @@ function toggleVehicle() {
     playerState.vy = 0;
     playerState.heading = Math.atan2(-fx, -fz);
     carState.speed *= 0.3;
+    if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
     camYaw = Math.atan2(camPos.x - playerState.x, camPos.z - playerState.z);
     events.emit('player:exitVehicle', {});
   }
@@ -2369,6 +2527,13 @@ function stepCommon(dt) {
   if (streetTimer <= 0) {
     streetTimer = 0.18;
     streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'Teresópolis';
+  }
+  if (combat) combat.update(dt);
+  if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ }, controlMode === 'foot');
+  if (vitalBarsEl) {
+    vitalBarsEl.style.display = controlMode === 'foot' ? 'block' : 'none';
+    vidaBarEl.style.width = `${SAVE.player.attributes.vida}%`;
+    staminaBarEl.style.width = `${SAVE.player.attributes.stamina}%`;
   }
   chunkTimer -= dt;
   if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
-// Personagem do jogador (Fase 1, GDD 4.1) — placeholder low-poly até a fase de arte (.glb).
-// Slots de aparência vêm do SAVE (player.appearance): cabeca (boné), tronco, pernas, pes, acessorio.
+// Personagem do jogador (Fase 1, GDD 4.1/4.2) — placeholder low-poly até a fase de arte (.glb).
+// Slots de aparência vêm do SAVE (player.appearance): cabeca (boné), tronco, pernas, pes.
 export function buildPlayerMesh(appearance = {}) {
   const skin = new THREE.MeshStandardMaterial({ color: appearance.skin || 0xd9a066, roughness: 0.8 });
   const shirt = new THREE.MeshStandardMaterial({ color: appearance.tronco || 0x2a9d8f, roughness: 0.9 });
@@ -59,15 +59,19 @@ export function createPlayerState(x, z, y, heading) {
   return { x, z, y, heading, vy: 0, grounded: true, crouch: false, walkPhase: 0, speedNow: 0 };
 }
 
-// Cinemático por ora (Rapier entra na Fase 2 com combate/colisões).
-// camYaw: direção do offset da câmera (posição = jogador + (sin,cos)*dist).
-// attributes: SAVE.player.attributes (stamina lida/escrita aqui).
-export function updatePlayer(st, dt, input, camYaw, groundAt, attributes) {
+// Movimento do jogador. Com integrate=true, move o estado direto (fallback sem Rapier).
+// Com integrate=false, só calcula o deslocamento desejado (move) — quem integra é o
+// KinematicCharacterController do Rapier no main.js. attributes = SAVE.player.attributes.
+export function updatePlayer(st, dt, input, camYaw, groundAt, attributes, integrate = true) {
   const moving = input.f || input.b || input.l || input.r;
+  const dodging = !!(input.dodge && attributes.stamina >= 20);
   const sprinting = input.sprint && moving && attributes.stamina > 1 && !input.crouch;
-  if (sprinting) attributes.stamina = Math.max(0, attributes.stamina - 22 * dt);
+  if (dodging) attributes.stamina = Math.max(0, attributes.stamina - 20);
+  else if (sprinting) attributes.stamina = Math.max(0, attributes.stamina - 22 * dt);
   else attributes.stamina = Math.min(100, attributes.stamina + 14 * dt);
-  const speed = input.crouch ? 2.2 : (sprinting ? 7.5 : 4.2);
+  let speed = input.crouch ? 2.2 : (sprinting ? 7.5 : 4.2);
+  if (input.block) speed *= 0.5;
+  if (dodging) speed *= 2.4;
 
   const mf = (input.f ? 1 : 0) - (input.b ? 1 : 0);
   const mr = (input.r ? 1 : 0) - (input.l ? 1 : 0);
@@ -75,13 +79,23 @@ export function updatePlayer(st, dt, input, camYaw, groundAt, attributes) {
   const right = { x: -fwd.z, z: fwd.x };
   let dx = fwd.x * mf + right.x * mr;
   let dz = fwd.z * mf + right.z * mr;
-  const len = Math.hypot(dx, dz);
+  let len = Math.hypot(dx, dz);
+  if (dodging && len <= 0.001) {
+    dx = -Math.sin(st.heading);
+    dz = -Math.cos(st.heading);
+    len = Math.hypot(dx, dz) || 1;
+  }
   let speedNow = 0;
+  const move = { x: 0, z: 0 };
   if (len > 0.001) {
     dx /= len; dz /= len;
-    st.x = THREE.MathUtils.clamp(st.x + dx * speed * dt, -16000, 16000);
-    st.z = THREE.MathUtils.clamp(st.z + dz * speed * dt, -16000, 16000);
+    move.x = dx * speed * dt;
+    move.z = dz * speed * dt;
     speedNow = speed;
+    if (integrate) {
+      st.x = THREE.MathUtils.clamp(st.x + move.x, -16000, 16000);
+      st.z = THREE.MathUtils.clamp(st.z + move.z, -16000, 16000);
+    }
     const target = Math.atan2(-dx, -dz);
     let diff = target - st.heading;
     while (diff > Math.PI) diff -= 2 * Math.PI;
@@ -89,25 +103,30 @@ export function updatePlayer(st, dt, input, camYaw, groundAt, attributes) {
     st.heading += diff * Math.min(1, dt * 10);
   }
 
-  const gy = groundAt(st.x, st.z);
-  if (input.jump && st.grounded) {
+  if (integrate) {
+    const gy = groundAt(st.x, st.z);
+    if (input.jump && st.grounded) {
+      st.vy = 4.6;
+      st.grounded = false;
+    }
+    if (!st.grounded || st.vy > 0) {
+      st.vy -= 12 * dt;
+      st.y += st.vy * dt;
+      if (st.y <= gy) {
+        st.y = gy;
+        st.vy = 0;
+        st.grounded = true;
+      }
+    } else {
+      st.y = gy;
+    }
+  } else if (input.jump && st.grounded) {
     st.vy = 4.6;
     st.grounded = false;
-  }
-  if (!st.grounded || st.vy > 0) {
-    st.vy -= 12 * dt;
-    st.y += st.vy * dt;
-    if (st.y <= gy) {
-      st.y = gy;
-      st.vy = 0;
-      st.grounded = true;
-    }
-  } else {
-    st.y = gy;
   }
 
   st.walkPhase += speedNow * dt * 1.9;
   st.speedNow = speedNow;
   const swing = speedNow > 0 ? Math.sin(st.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0;
-  return { swing, sprinting };
+  return { swing, sprinting, dodging, move };
 }
