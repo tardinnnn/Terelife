@@ -29,11 +29,14 @@ function averageMaterialColor(material) {
   }
 }
 
+let sharedLoader = null;
 function makeLoader() {
+  if (sharedLoader) return sharedLoader;
   const draco = new DRACOLoader();
   draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
   const loader = new GLTFLoader();
   loader.setDRACOLoader(draco);
+  sharedLoader = loader;
   return loader;
 }
 

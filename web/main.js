@@ -511,7 +511,7 @@ function pbrParams(set, fallbackMap) {
 // --- Cena, céu, luz --------------------------------------------------------
 const canvas = document.getElementById('game');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -2135,16 +2135,16 @@ async function init() {
     applyGrass(coreGroundMat, 170);
   }
 
-  // kit urbano BlenderKit (carro/árvore/poste...) — antes dos blocos iniciais
-  // pros props instanciados já nascerem do GLB (fallback procedural sem ele)
-  await loadCityKit().catch(() => null);
+  // kit urbano BlenderKit em paralelo (NÃO bloqueia o boot): os blocos que
+  // nascerem antes dele ficar pronto usam o procedural; os seguintes, o GLB.
+  loadCityKit().catch(() => null);
 
-  // streaming: carrega o raio inicial de blocos ao redor do spawn (Mirante)
+  // streaming: núcleo inicial 3×3 ao redor do spawn (resto vem pelo updateChunks)
   {
     const sw = toWorld(SPAWN.lon, SPAWN.lat);
     const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
     const initial = [];
-    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) initial.push(loadChunk(scx + dx, scz + dz));
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) initial.push(loadChunk(scx + dx, scz + dz));
     await Promise.all(initial);
     if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
     const spawnFeats = [];
@@ -2232,8 +2232,11 @@ async function init() {
   refreshWeaponMesh();
   initAvatarPanel();
   initCharSelect();
-  loadRocketboxClips().catch(() => {});
-  loadPedTemplates().catch(() => {});
+  // clipes/templates de pedestres adiados: parse de FBX pesado fora do boot
+  setTimeout(() => {
+    loadRocketboxClips().catch(() => {});
+    loadPedTemplates().catch(() => {});
+  }, 4000);
   if (SAVE.player.appearance.rocketbox) {
     loadRocketboxForPlayer(SAVE.player.appearance.rocketbox).catch(() => {});
   } else {
