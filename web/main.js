@@ -16,6 +16,10 @@ import { gameClock } from './src/core/time.js';
 import { buildPlayerMesh, createPlayerState, updatePlayer } from './src/player/player.js';
 import { NpcManager } from './src/npc/npc.js';
 import { CombatSystem } from './src/combat/combat.js';
+import { TrafficManager } from './src/world/traffic.js';
+import { PedestrianManager } from './src/world/pedestrians.js';
+import { buildRoadGraph } from './src/world/roadGraph.js';
+import { Caramelo } from './src/npc/caramelo.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
 // ---------------------------------------------------------------------------
@@ -1570,6 +1574,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     rebuildNamedAndMinimap();
     console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
     events.emit('chunk:loaded', { cx, cz, key });
+    roadGraphDirty = true;
   } catch (e) {
     console.warn('[chunk] falhou', key, e);
   }
@@ -1593,6 +1598,7 @@ function unloadChunk(key) {
   scene.remove(ch.group);
   loadedChunks.delete(key);
   events.emit('chunk:unloaded', { key });
+  roadGraphDirty = true;
   rebuildNamedAndMinimap();
 }
 
@@ -2010,6 +2016,16 @@ let focusX = 0, focusZ = 0, focusHeading = 0;
 let physics = null, playerBody = null, playerCollider = null, playerController = null;
 let carBody = null, carCollider = null;
 let npcManager = null, combat = null;
+let trafficManager = null, pedManager = null, caramelo = null;
+let weaponMount = null;
+let roadGraph = null, roadGraphDirty = true;
+function getRoadGraph() {
+  if (roadGraphDirty) {
+    roadGraph = buildRoadGraph(loadedChunks);
+    roadGraphDirty = false;
+  }
+  return roadGraph;
+}
 let dodgeQueued = false, dodgeT = 0;
 const buildingColliders = new Map(); // chunkKey -> colliders[] (Rapier, só blocos detalhados)
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
@@ -2077,8 +2093,23 @@ async function init() {
     events,
     pointNear: (x, z, r, minR) => randomRoadPointNear(x, z, r, minR),
     onPlayerHit: (dmg) => damagePlayer(dmg),
+    dogPos: () => (caramelo ? { x: caramelo.state.x, z: caramelo.state.z } : null),
   });
-  combat = new CombatSystem({ playerState: null, events, save: SAVE, npcs: npcManager });
+  combat = new CombatSystem({
+    playerState: null, events, save: SAVE, npcs: npcManager, scene, terrainHeight,
+    onWeaponChange: () => refreshWeaponMesh(),
+  });
+  trafficManager = new TrafficManager(scene, {
+    getGraph: () => getRoadGraph(),
+    roadHeightAt,
+    pointOnRoadNear: (x, z, minR, maxR) => pointOnRoadNear(x, z, minR, maxR),
+  });
+  pedManager = new PedestrianManager(scene, {
+    terrainHeight,
+    getGraph: () => getRoadGraph(),
+    pointOnRoadNear: (x, z, minR, maxR) => pointOnRoadNear(x, z, minR, maxR),
+  });
+  caramelo = new Caramelo(scene, { terrainHeight, roadHeightAt, events });
   canvas.addEventListener('pointerdown', (e) => { if (controlMode === 'foot' && combat) combat.mouseDown(e.button); });
   canvas.addEventListener('pointerup', (e) => { if (controlMode === 'foot' && combat) combat.mouseUp(e.button); });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -2112,8 +2143,25 @@ async function init() {
     player.group.position.set(px, playerState.y, pz);
     player.group.rotation.y = playerState.heading;
   }
+  weaponMount = new THREE.Group();
+  weaponMount.position.set(0, -0.62, -0.05);
+  player.armR.add(weaponMount);
+  refreshWeaponMesh();
+  if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
+  events.on('player:knockout', () => {
+    const c = SAVE.combat;
+    c.stats.kos++;
+    if (c.stats.kos >= 1 && !c.specials.chinelada) { c.specials.chinelada = true; events.emit('combat:unlock', { special: 'chinelada' }); }
+    if (c.stats.kos >= 3 && !c.specials.bolsada) { c.specials.bolsada = true; events.emit('combat:unlock', { special: 'bolsada' }); }
+    if (Math.random() < 0.35 && combat) combat.addWeapon(['pa', 'bengala', 'guarda-chuva'][Math.floor(Math.random() * 3)]);
+  });
+  events.on('combat:blocked', () => {
+    const c = SAVE.combat;
+    c.stats.blocked++;
+    if (c.stats.blocked >= 3 && !c.specials.abraco) { c.specials.abraco = true; events.emit('combat:unlock', { special: 'abraco' }); }
+  });
   window.addEventListener('beforeunload', persistSave);
   setInterval(persistSave, 30000);
   if (spawnView) {
@@ -2175,6 +2223,9 @@ async function init() {
     get physics() { return physics; },
     get npcManager() { return npcManager; },
     get combat() { return combat; },
+    get trafficManager() { return trafficManager; },
+    get pedManager() { return pedManager; },
+    get caramelo() { return caramelo; },
   };
 }
 
@@ -2214,6 +2265,21 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyE' && controlMode === 'foot') interactNearest();
   if (e.code === 'KeyK' && controlMode === 'foot' && combat) combat.kick();
   if (e.code === 'KeyL' && controlMode === 'foot') dodgeQueued = true;
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    if (controlMode === 'foot' && combat) combat.toggleLock();
+  }
+  if (controlMode === 'foot' && combat) {
+    if (e.code === 'Digit1') combat.specialPastelada();
+    if (e.code === 'Digit2') combat.specialChinelada();
+    if (e.code === 'Digit3') combat.specialBolsada();
+    if (e.code === 'Digit4') combat.specialAbraco();
+    if (e.code === 'KeyV') combat.cycleWeapon();
+  }
+  if (e.code === 'KeyJ' && controlMode === 'foot') carameloSniff();
+  if (e.code === 'KeyU' && controlMode === 'foot') carameloDistract();
+  if (e.code === 'KeyB' && controlMode === 'foot') carameloBark();
+  if (e.code === 'KeyH' && caramelo) caramelo.toggleFollow();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('resize', () => {
@@ -2230,6 +2296,8 @@ const speedEl = document.getElementById('speed-value');
 const vitalBarsEl = document.getElementById('vital-bars');
 const vidaBarEl = document.getElementById('vida-bar');
 const staminaBarEl = document.getElementById('stamina-bar');
+const weaponLineEl = document.getElementById('weapon-line');
+const WEAPON_NAMES = { baguete: 'Baguete', pa: 'Pá de pedreiro', bengala: 'Bengala', 'guarda-chuva': 'Guarda-chuva' };
 const clock = new THREE.Clock();
 let streetTimer = 0, minimapTimer = 0;
 const camPos = new THREE.Vector3(0, 6, 12);
@@ -2321,6 +2389,99 @@ function stepCar(dt) {
 
 }
 
+function buildWeaponMesh(type) {
+  const g = new THREE.Group();
+  const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
+  const add = (geo, m, x, y, z) => {
+    const mm = new THREE.Mesh(geo, m);
+    mm.position.set(x, y, z);
+    mm.castShadow = true;
+    g.add(mm);
+    return mm;
+  };
+  if (type === 'baguete') {
+    const m = add(new THREE.CylinderGeometry(0.045, 0.055, 0.55, 8), mat(0xd9a066), 0, 0, -0.2);
+    m.rotation.x = Math.PI / 2;
+  } else if (type === 'pa') {
+    const h = add(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 8), mat(0x8a6a4a), 0, 0, -0.25);
+    h.rotation.x = Math.PI / 2;
+    add(new THREE.BoxGeometry(0.22, 0.02, 0.3), mat(0x9aa0a3), 0, 0, -0.68);
+  } else if (type === 'bengala') {
+    add(new THREE.CylinderGeometry(0.025, 0.025, 0.75, 8), mat(0x6b4a2f), 0, -0.1, -0.15);
+    const hook = add(new THREE.TorusGeometry(0.11, 0.025, 8, 12, Math.PI), mat(0x6b4a2f), 0, 0.28, -0.15);
+    hook.rotation.z = Math.PI;
+  } else if (type === 'guarda-chuva') {
+    const s = add(new THREE.CylinderGeometry(0.02, 0.02, 0.7, 8), mat(0x333340), 0, 0, -0.2);
+    s.rotation.x = Math.PI / 2;
+    add(new THREE.ConeGeometry(0.42, 0.22, 10), mat(0x3a86ff), 0, 0.06, -0.55);
+  }
+  return g;
+}
+
+function refreshWeaponMesh() {
+  if (!weaponMount || !combat) return;
+  while (weaponMount.children.length) {
+    const c = weaponMount.children[0];
+    weaponMount.remove(c);
+    c.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+  }
+  const w = combat.equipped();
+  if (w) weaponMount.add(buildWeaponMesh(w.type));
+}
+
+function carameloBond() {
+  SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 1;
+}
+
+function showPlacePopup(name, cat) {
+  const popup = document.getElementById('place-popup');
+  popup.querySelector('.pp-name').textContent = name;
+  popup.querySelector('.pp-cat').textContent = cat;
+  popup.style.display = 'block';
+}
+
+function carameloSniff() {
+  if (!caramelo) return;
+  const { x, z } = caramelo.state;
+  let best = null, bestD = 50;
+  for (const ch of loadedChunks.values()) {
+    for (const f of (ch.points?.userData.features || [])) {
+      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      const d = Math.hypot(w.x - x, w.z - z);
+      if (d < bestD) { bestD = d; best = f; }
+    }
+  }
+  carameloBond();
+  if (best) {
+    showPlacePopup(best.properties.name, `farejou: ${best.properties.category} a ${Math.round(bestD)} m`);
+    events.emit('caramelo:sniff', { place: best.properties, distance: bestD });
+  } else {
+    showPlacePopup('Caramelo farejou o ar', 'nada num raio de 50 m');
+    events.emit('caramelo:sniff', { place: null });
+  }
+}
+
+function carameloDistract() {
+  if (!caramelo || !npcManager) return;
+  const ok = npcManager.distractNearest(caramelo.state.x, caramelo.state.z);
+  if (ok) {
+    carameloBond();
+    showPlacePopup('Caramelo distraiu', 'NPC olhando pro cachorro');
+  }
+  events.emit('caramelo:distract', { ok });
+}
+
+function carameloBark() {
+  if (!caramelo || !npcManager) return;
+  const ok = npcManager.barkAt(caramelo.state.x, caramelo.state.z);
+  carameloBond();
+  showPlacePopup('Au au!', ok ? 'Caramelo espantou alguém' : 'ninguém por perto');
+  events.emit('caramelo:bark', { ok });
+}
+
 function syncCarBody() {
   if (!physics || !carBody) return;
   const y = roadHeightAt(carState.x, carState.z);
@@ -2329,8 +2490,7 @@ function syncCarBody() {
   carBody.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
 }
 
-function randomRoadPointNear(cx, cz, maxR, minR = 0) {
-  // sorteia dos segmentos dos blocos vizinhos ao ponto (senão quase nunca cai perto)
+function nearSegPool(cx, cz) {
   const pcx = Math.floor(cx / CHUNK_CELL), pcz = Math.floor(cz / CHUNK_CELL);
   const nearSegs = [];
   for (let dz = -1; dz <= 1; dz++) {
@@ -2339,7 +2499,12 @@ function randomRoadPointNear(cx, cz, maxR, minR = 0) {
       if (ch) nearSegs.push(...ch.segs);
     }
   }
-  const pool = nearSegs.length ? nearSegs : [...loadedChunks.values()].flatMap((ch) => ch.segs);
+  return nearSegs.length ? nearSegs : [...loadedChunks.values()].flatMap((ch) => ch.segs);
+}
+
+// Ponto numa calçada perto de (cx,cz) — NPCs genéricos.
+function randomRoadPointNear(cx, cz, maxR, minR = 0) {
+  const pool = nearSegPool(cx, cz);
   if (!pool.length) return null;
   for (let a = 0; a < 24; a++) {
     const seg = pool[Math.floor(Math.random() * pool.length)];
@@ -2350,7 +2515,36 @@ function randomRoadPointNear(cx, cz, maxR, minR = 0) {
     const x = seg.ax + dx * t + (-dz / L) * side * (seg.width / 2 + 1.6);
     const z = seg.az + dz * t + (dx / L) * side * (seg.width / 2 + 1.6);
     const d = Math.hypot(x - cx, z - cz);
-    if (d >= minR && d <= maxR) return { x, z };
+    if (d >= minR && d <= maxR) return { x, z, seg, t, side };
+  }
+  return null;
+}
+
+// Ponto veicular perto de (cx,cz): devolve ponto na calçada (x,z,seg,t,side),
+// ponto na faixa da direita (laneX/laneZ) e heading físico do sentido a->b.
+function pointOnRoadNear(cx, cz, minR, maxR) {
+  const pool = nearSegPool(cx, cz);
+  if (!pool.length) return null;
+  for (let a = 0; a < 24; a++) {
+    const seg = pool[Math.floor(Math.random() * pool.length)];
+    if (seg.len < 5) continue;
+    const t = Math.random();
+    const side = Math.random() > 0.5 ? 1 : -1;
+    const dx = (seg.bx - seg.ax) / seg.len, dz = (seg.bz - seg.az) / seg.len;
+    const bx = seg.ax + (seg.bx - seg.ax) * t;
+    const bz = seg.az + (seg.bz - seg.az) * t;
+    const x = bx + (-dz) * side * (seg.width / 2 + 1.6);
+    const z = bz + dx * side * (seg.width / 2 + 1.6);
+    const d = Math.hypot(x - cx, z - cz);
+    if (d >= minR && d <= maxR) {
+      return {
+        x, z, seg, t, side,
+        laneX: bx + (-dz) * (seg.width / 4),
+        laneZ: bz + dx * (seg.width / 4),
+        lane: seg.width / 4,
+        heading: Math.atan2(dx, -dz),
+      };
+    }
   }
   return null;
 }
@@ -2529,11 +2723,24 @@ function stepCommon(dt) {
     streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'Teresópolis';
   }
   if (combat) combat.update(dt);
-  if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ }, controlMode === 'foot');
+  if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ, heading: focusHeading }, controlMode === 'foot');
+  if (trafficManager) trafficManager.update(dt, { x: focusX, z: focusZ });
+  if (pedManager) pedManager.update(dt, { x: focusX, z: focusZ });
+  if (caramelo) caramelo.update(dt, {
+    playerPos: controlMode === 'car' ? { x: carState.x, z: carState.z } : { x: playerState.x, z: playerState.z },
+    playerHeading: focusHeading,
+    inCar: controlMode === 'car',
+    carPos: { x: carState.x, z: carState.z },
+    carHeading: carState.heading,
+  });
   if (vitalBarsEl) {
     vitalBarsEl.style.display = controlMode === 'foot' ? 'block' : 'none';
     vidaBarEl.style.width = `${SAVE.player.attributes.vida}%`;
     staminaBarEl.style.width = `${SAVE.player.attributes.stamina}%`;
+    if (weaponLineEl) {
+      const w = combat?.equipped();
+      weaponLineEl.textContent = w ? `${WEAPON_NAMES[w.type] || w.type} · dur ${w.durability}` : 'mãos vazias';
+    }
   }
   chunkTimer -= dt;
   if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }

@@ -13,6 +13,12 @@ export function defaultSave() {
       appearance: { cabeca: null, tronco: null, pernas: null, pes: null, acessorio: null },
       attributes: { vida: 100, stamina: 100 },
     },
+    combat: {
+      specials: { pastelada: true, chinelada: false, bolsada: false, abraco: false },
+      weapons: [{ type: 'baguete', durability: 12 }],
+      equipped: 0,
+      stats: { kos: 0, blocked: 0 },
+    },
     missionProgress: {},
     settings: {},
   };
@@ -24,7 +30,11 @@ export function loadSave() {
     if (!raw) return defaultSave();
     const parsed = JSON.parse(raw);
     const base = defaultSave();
-    return { ...base, ...parsed, player: { ...base.player, ...(parsed.player || {}) } };
+    return {
+      ...base, ...parsed,
+      player: { ...base.player, ...(parsed.player || {}) },
+      combat: { ...base.combat, ...(parsed.combat || {}) },
+    };
   } catch {
     return defaultSave();
   }

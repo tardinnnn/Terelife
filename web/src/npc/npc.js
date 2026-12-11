@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { buildPlayerMesh } from '../player/player.js';
 
-// NPCs genéricos (Fase 2, GDD 4.2/4.11): placeholders low-poly com IA básica
-// (vagar pela rua, perseguir/fugir) e nocaute cômico com estrelinhas. Sem Rapier por ora.
+// NPCs genéricos (Fases 2-3, GDD 4.2/4.11): placeholders low-poly com IA básica
+// (vagar pelas ruas, perseguir/fugir) e nocaute cômico com estrelinhas. Sem Rapier por ora.
 
 let starTex = null;
 function getStarTexture() {
@@ -35,7 +35,7 @@ const TRIBE_COLORS = [0xe63946, 0x2a9d8f, 0x3a86ff, 0xffbe0b, 0x8338ec, 0xfb5607
 export class NpcManager {
   constructor(scene, deps) {
     this.scene = scene;
-    this.deps = deps; // {terrainHeight, events, pointNear(x,z,r,minR), onPlayerHit(dmg)}
+    this.deps = deps; // {terrainHeight, events, pointNear(x,z,r,minR), onPlayerHit(dmg), dogPos()}
     this.npcs = [];
     this.spawnTimer = 0;
   }
@@ -56,7 +56,8 @@ export class NpcManager {
     this.npcs.push({
       mesh, star, x: pt.x, z: pt.z, y, heading: Math.random() * 6.28,
       hp: 100, state: 'wander', target: null, aggroT: 0, attackCd: 0,
-      dizzyT: 0, fleeT: 0, armT: 0, walkPhase: Math.random() * 6, speedNow: 0,
+      dizzyT: 0, fleeT: 0, distT: 0, grabbedT: 0, armT: 0,
+      walkPhase: Math.random() * 6, speedNow: 0,
     });
   }
 
@@ -66,6 +67,37 @@ export class NpcManager {
     this.scene.remove(n.star);
     n.star.material.dispose();
     this.npcs.splice(i, 1);
+  }
+
+  nearestTo(from, range) {
+    let best = null, bestD = range;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy' || n.state === 'grabbed') continue;
+      const d = Math.hypot(n.x - from.x, n.z - from.z);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  }
+
+  makeDizzy(n, emitKnockout) {
+    n.state = 'dizzy';
+    n.dizzyT = 5;
+    n.star.visible = true;
+    n.mesh.group.rotation.x = -1.35;
+    if (emitKnockout) this.deps.events.emit('player:knockout', {});
+  }
+
+  damageNpc(n, dmg, dirX, dirZ, knock) {
+    n.hp -= dmg;
+    n.x += dirX * knock;
+    n.z += dirZ * knock;
+    if (n.hp <= 0) {
+      this.makeDizzy(n, true);
+    } else {
+      n.state = 'chase';
+      n.aggroT = 10;
+    }
+    return true;
   }
 
   // Acerto em arco à frente de `from` (heading = rotação Y do mesh do jogador).
@@ -81,19 +113,71 @@ export class NpcManager {
       if (d < bestD) { bestD = d; best = n; }
     }
     if (!best) return false;
-    best.hp -= dmg;
-    best.x += fx * knock;
-    best.z += fz * knock;
-    if (best.hp <= 0) {
-      best.state = 'dizzy';
-      best.dizzyT = 5;
-      best.star.visible = true;
-      best.mesh.group.rotation.x = -1.35;
-      this.deps.events.emit('player:knockout', {});
-    } else {
-      best.state = 'chase';
-      best.aggroT = 10;
+    return this.damageNpc(best, dmg, fx, fz, knock);
+  }
+
+  hitArea(x, z, radius, dmg) {
+    let hits = 0;
+    for (const n of [...this.npcs]) {
+      if (n.state === 'dizzy') continue;
+      const dx = n.x - x, dz = n.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d > radius) continue;
+      const ux = d > 0.01 ? dx / d : 1, uz = d > 0.01 ? dz / d : 0;
+      if (this.damageNpc(n, dmg, ux, uz, 1.5)) hits++;
     }
+    return hits;
+  }
+
+  pastelHit(x, z) {
+    let best = null, bestD = 0.8;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy') continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    if (!best) return false;
+    this.makeDizzy(best, false);
+    this.deps.events.emit('combat:pastelHit', {});
+    return true;
+  }
+
+  grabNearest(from) {
+    let best = null, bestD = 1.7;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy') continue;
+      const d = Math.hypot(n.x - from.x, n.z - from.z);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    if (!best) return null;
+    best.state = 'grabbed';
+    best.grabbedT = 1.5;
+    return best;
+  }
+
+  distractNearest(x, z) {
+    let best = null, bestD = 15;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy' || n.state === 'grabbed') continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    if (!best) return false;
+    best.state = 'distracted';
+    best.distT = 6;
+    return true;
+  }
+
+  barkAt(x, z) {
+    let best = null, bestD = 20;
+    for (const n of this.npcs) {
+      if (n.state === 'dizzy' || n.state === 'grabbed') continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    if (!best) return false;
+    best.state = 'flee';
+    best.fleeT = 3;
     return true;
   }
 
@@ -103,6 +187,7 @@ export class NpcManager {
       this.spawnTimer = 1.5;
       if (this.npcs.length < 14) this.spawnOne(focus);
     }
+    const ffx = Math.sin(focus.heading || 0), ffz = -Math.cos(focus.heading || 0);
     for (let i = this.npcs.length - 1; i >= 0; i--) {
       const n = this.npcs[i];
       const dPlayer = Math.hypot(n.x - focus.x, n.z - focus.z);
@@ -125,6 +210,40 @@ export class NpcManager {
           n.star.visible = false;
           n.hp = 60;
         }
+        continue;
+      }
+
+      if (n.state === 'grabbed') {
+        n.grabbedT -= dt;
+        n.x = focus.x + ffx * 0.9;
+        n.z = focus.z + ffz * 0.9;
+        n.y = this.deps.terrainHeight(n.x, n.z);
+        n.heading = Math.atan2(-(focus.x - n.x), -(focus.z - n.z));
+        n.mesh.group.position.set(n.x, n.y, n.z);
+        n.mesh.group.rotation.set(0, n.heading, 0);
+        n.mesh.armL.rotation.x = Math.sin(n.walkPhase * 3) * 1.2;
+        n.mesh.armR.rotation.x = -Math.sin(n.walkPhase * 3) * 1.2;
+        n.walkPhase += dt * 6;
+        n.speedNow = 0;
+        if (n.grabbedT <= 0) this.damageNpc(n, 15, ffx, ffz, 1.6);
+        continue;
+      }
+
+      if (n.state === 'distracted') {
+        n.distT -= dt;
+        const dog = this.deps.dogPos?.();
+        if (dog) {
+          const target = Math.atan2(-(dog.x - n.x), -(dog.z - n.z));
+          let diff = target - n.heading;
+          while (diff > Math.PI) diff -= 2 * Math.PI;
+          while (diff < -Math.PI) diff += 2 * Math.PI;
+          n.heading += diff * Math.min(1, dt * 6);
+        }
+        n.y = this.deps.terrainHeight(n.x, n.z);
+        n.mesh.group.position.set(n.x, n.y, n.z);
+        n.mesh.group.rotation.set(0, n.heading, 0);
+        n.speedNow = 0;
+        if (n.distT <= 0) n.state = 'wander';
         continue;
       }
 

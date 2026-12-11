@@ -45,7 +45,7 @@ html, body {
 #place-popup .pp-cat { font-size: 12px; color: #ffd23f; margin-top: 2px; letter-spacing: 0.4px; text-transform: uppercase; }
 
 #vital-bars {
-  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  position: fixed; top: 122px; left: 16px;
   z-index: 10; pointer-events: none; display: none;
   background: rgba(8, 12, 12, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -56,6 +56,8 @@ html, body {
 .vb-track { flex: 1; height: 10px; background: rgba(255, 255, 255, 0.18); border-radius: 5px; overflow: hidden; }
 #vida-bar { height: 100%; width: 100%; background: #e63946; }
 #stamina-bar { height: 100%; width: 100%; background: #2ec4b6; }
+
+#weapon-line { font-size: 11px; color: #ffd23f; margin-top: 5px; letter-spacing: 0.4px; font-weight: 700; }
 
 #loading {
   left: 50%; top: 50%; transform: translate(-50%, -50%);
