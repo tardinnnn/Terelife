@@ -589,7 +589,7 @@ sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.left = -140; sun.shadow.camera.right = 140;
 sun.shadow.camera.top = 140; sun.shadow.camera.bottom = -140;
-sun.shadow.camera.far = 3500;
+sun.shadow.camera.far = 2200;
 sun.shadow.bias = -0.0004;
 scene.add(sun); scene.add(sun.target);
 scene.add(new THREE.HemisphereLight(0xbdd8ee, 0x5c6b4d, 0.85));
@@ -2328,7 +2328,7 @@ async function init() {
       return { name: f.properties.list_name || f.properties.name, x: w.x, z: w.z };
     });
   await loadDEM();
-  await loadDemFar();
+  // DEM distante (anel até a baía) carrega depois que o jogo abrir — fundo não segura o boot
   try {
     await RAPIER.init();
     physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
@@ -2364,16 +2364,18 @@ async function init() {
   // nascerem antes dele ficar pronto usam o procedural; os seguintes, o GLB.
   loadCityKit().catch(() => null);
 
-  // streaming: núcleo inicial 3×3 ao redor do spawn (resto vem pelo updateChunks)
+  // streaming: só o bloco central é aguardado (tem o spawn e a BR do enquadramento);
+  // vizinhos em paralelo e o resto pelo updateChunks — boot sem esperar 9 builds
   {
     const sw = toWorld(SPAWN.lon, SPAWN.lat);
     const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
-    const initial = [];
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) initial.push(loadChunk(scx + dx, scz + dz));
     await Promise.race([
-      Promise.all(initial),
+      loadChunk(scx, scz),
       new Promise((r) => setTimeout(r, 12000)), // chunk travado não segura o boot; ele streama depois
     ]);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      if (dx !== 0 || dz !== 0) loadChunk(scx + dx, scz + dz);
+    }
     if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
     const spawnFeats = [];
     for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
@@ -2428,7 +2430,7 @@ async function init() {
 
   buildLocalityLabels(localitiesJson.features || []);
 
-  buildFarTerrain();
+  setTimeout(() => { loadDemFar().then(() => buildFarTerrain()).catch(() => {}); }, 1500);
   // (patch manual do mirante removido: o DEM real + blend do terraço no heightAt dão conta, sem emenda visível)
   buildMiranteApron();
   buildMiranteForest();
