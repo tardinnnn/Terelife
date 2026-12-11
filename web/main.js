@@ -9,6 +9,10 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import Stats from './stats.module.js?v=1';
+import { events } from './src/core/events.js';
+import { gameState } from './src/core/state.js';
+import { SAVE, persistSave } from './src/core/save.js';
+import { gameClock } from './src/core/time.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -1540,6 +1544,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     loadedChunks.set(key, { group, points, segs, named, roadFeatures, mode });
     rebuildNamedAndMinimap();
     console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
+    events.emit('chunk:loaded', { cx, cz, key });
   } catch (e) {
     console.warn('[chunk] falhou', key, e);
   }
@@ -1558,6 +1563,7 @@ function unloadChunk(key) {
   });
   scene.remove(ch.group);
   loadedChunks.delete(key);
+  events.emit('chunk:unloaded', { key });
   rebuildNamedAndMinimap();
 }
 
@@ -2031,6 +2037,10 @@ async function init() {
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, 0, carState.z);
+  gameState.set('explorando');
+  events.emit('player:spawn', { x: carState.x, z: carState.z });
+  window.addEventListener('beforeunload', persistSave);
+  setInterval(persistSave, 30000);
   if (spawnView) {
     const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
     camPos.set(carState.x - fx * 8.0 - MIRANTE.ux * 2.5, heightAt(carState.x, carState.z) + 3.4, carState.z - fz * 8.0 - MIRANTE.uz * 2.5);
@@ -2077,6 +2087,7 @@ async function init() {
 
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] streaming: ${loadedChunks.size} blocos carregados`);
+  window.__terelife = { events, gameState, SAVE, gameClock, persistSave };
 }
 
 init().catch((err) => {
@@ -2118,6 +2129,7 @@ let streetTimer = 0, minimapTimer = 0;
 const camPos = new THREE.Vector3(0, 6, 12);
 
 function step(dt) {
+  gameClock.update(dt);
   const throttle = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
   const steerIn = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
   const handbrake = keys.has('Space');
@@ -2221,7 +2233,7 @@ function animate() {
     const fps = Math.round((fpsFrames * 1000) / Math.max(1, nowMs - fpsTime));
     fpsTime = nowMs;
     const heap = performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '—';
-    statsEl.textContent = `${fps} FPS · ${loadedChunks.size} blocos · ${heap}`;
+    statsEl.textContent = `${fps} FPS · ${loadedChunks.size} blocos · ${heap} · ${gameClock.timeString()}`;
     fpsFrames = 0;
   }
 }

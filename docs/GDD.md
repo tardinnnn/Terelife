@@ -1,0 +1,213 @@
+# Teresópolis Open World — Documento de Design (GDD)
+
+Fonte única da verdade do jogo. Toda implementação segue este documento.
+Ao terminar cada fase, atualizar a seção **9. Estado atual**.
+
+## 1. Identidade
+
+- **Gênero:** sandbox de mundo aberto com comédia absurda + simulador de vida urbana + modo online social.
+- **Cenário:** réplica de Teresópolis/RJ (relevo IBGE RJ25, ruas e prédios OSM/Open Buildings, estabelecimentos Overture/OSM, bairros do Vai de Ônibus).
+- **Tom:** humor brasileiro de cidade do interior, caótico e cartunesco. Violência arcade e cômica: **sem sangue, sem armas de fogo**; nocaute = personagem tonto com estrelinhas, levanta e sai resmungando.
+- **Referências:** GTA (mundo aberto, perseguição), Bully (luta e humor), The Sims (casa e relacionamentos).
+
+### 1.1 Regras de conteúdo (obrigatórias)
+
+- Personagens políticos são **fictícios**. O “Prefeito” é o **Prefeito Acenildo Sorriso**: nome, rosto e partido inventados, sem semelhança com nenhum prefeito real. O prédio pode ser o Paço Municipal real, mas a pessoa não.
+- NPCs fixos são **inventados** — nenhum baseado em pessoa real identificável da cidade.
+- Marcas reais: nomes genéricos ou paródias nos letreiros. Logos reais só com autorização.
+- O cachorro **Caramelo nunca sofre dano**: morde barra de calça e late; não apanha.
+- Online: relacionamentos entre jogadores só para contas **18+ verificadas**, com opt-in, bloqueio, denúncia e sem conteúdo sexual. Chat de voz/texto com moderação.
+
+## 2. Modos de jogo
+
+| Modo | Descrição |
+|---|---|
+| **Meu Mundo** (solo/instância privada) | História, missões, casa, carros, relacionamentos com NPCs. Pode convidar amigos para a instância. |
+| **Tá Todo Mundo Louco** (multiplayer aberto) | Servidor compartilhado (~32 por instância), voz por proximidade, chat, troca de itens, eventos e missões competitivas. |
+
+O solo funciona **100% offline** (salvamento local). O online é a última fase.
+
+## 3. Loops principais
+
+1. Explorar a cidade real → eventos, NPCs e missões.
+2. Ganhar dinheiro com subempregos absurdos e missões.
+3. Gastar em roupas, veículos, casa e acessórios do Caramelo.
+4. Causar e fugir: caos → procurado → perseguição → prisão → fuga com o Seu Tião.
+5. Socializar: afinidade com NPCs (e online, com jogadores).
+
+## 4. Sistemas
+
+### 4.1 Personagem do jogador
+Andar, correr (stamina), pular, agachar, interagir (**E**), entrar/sair de veículos (**F**).
+Câmera em 3ª pessoa a pé; dentro do veículo, a câmera de veículo atual.
+Aparência customizável (cabeça, tronco, pernas, pés, acessório).
+Atributos: vida, stamina, dinheiro, reputação por tribo (EMOs, idosos, motoboys, feirantes).
+
+### 4.2 Combate arcade (estilo Bully)
+Soco fraco, soco forte (segurar), chute, empurrão, agarrar e jogar, esquiva (rolar).
+Stamina: golpes fortes/esquiva gastam, regenera rápido fora do combate. Bloqueio (botão direito), quebrável por agarrão.
+Especiais cômicos: **Chinelada Voadora, Bolsada da Tia, Abraço de Urso, Pastelada** (pastel que deixa o alvo tonto).
+Armas improvisadas não letais (pá de pedreiro, bengala, guarda-chuva, baguete); quebram após N usos.
+Nocaute: ~5 s tonto com estrelinhas, foge ou chama a guarda.
+Lock-on suave no mais próximo; máx. 4 atacando ao mesmo tempo (os outros “rodeiam”).
+
+### 4.3 Caramelo (companheiro)
+Segue com pathfinding; entra no banco do carona; espera na porta de prédios.
+Comandos: **Farejar** (itens ocultos em 50 m), **Distrair** (NPC olha pro cachorro por 6 s), **Ficar/Seguir**, **Latir** (alerta de guarda chegando).
+Inventário próprio (coleiras, bandanas, chapéus); afinidade sobe com petiscos e missões.
+Nunca morre nem sofre dano; se ficar longe, teleporta discretamente pra perto.
+
+### 4.4 Procurado, perseguição e prisão (“Fuga Relâmpago”)
+Gatilhos: nocautear na rua, atropelar pedestre, sabotar prefeitura, obra irregular. Sirene + ícone (1–5 apitos).
+Guarda Municipal a pé e em viaturas; nível alto adiciona barreiras.
+Veículo de fuga instantâneo (moto de entrega, carro popular velho com a chave, bicicleta) surge na esquina mais próxima.
+Dano do veículo por buracos/postes/carrinhos/pedestres; peças voam. Quebrou ou capotou → cerca e prende.
+Despistar: sair do campo de visão, becos/atalhos, trocar de roupa em brechó.
+**Prisão:** cela ao lado do **Seu Tião** (preso há 30 anos porque gosta da comida). Minigame de fuga sorteado:
+serrar a grade com colher no bolo (QTE de ritmo), distrair o carcereiro no dominó, ou rastejar pelo duto (labirinto curto).
+Sai e o Caramelo espera na porta dos fundos com a mochila. Penalidade: −10% do dinheiro em espécie.
+
+### 4.5 NPC fixo: Zé Profeta
+Vaga pelo Centro/praça com roupas sobrepostas e placa de papelão com frase do dia
+(ex.: “O FIM ESTÁ PRÓXIMO… MAS O PASTEL TÁ QUENTE”). Profecias: 50% nonsense, 50% dicas reais
+geradas do estado do mundo (dinheiro escondido, atalho, evento ativo).
+Imune ao combate: pirueta, riso e fuga gritando “EU SABIA QUE VOCÊ IA FAZER ISSO!”.
+Nunca piada sobre doença mental — excêntrico e querido.
+
+### 4.6 Missões (data-driven)
+Cada missão é um JSON em `missions/`: id, titulo, gancho, requisitos, etapas[], falhas[], recompensas, desbloqueia[].
+Etapas: `ir_ate, falar_com, coletar, capturar, derrotar, escoltar, dirigir_rota, fugir, sobreviver, minigame, usar_emote, vestir, entrar_veiculo, esperar`.
+Diálogos em `dialogs/*.json`. HUD: objetivo, marcador no minimapa e no mundo, cronômetro quando houver. Checkpoint por etapa.
+
+### 4.7 Eventos dinâmicos
+Sorteados a cada 2–4 min num raio de 300–800 m, marcador “!” no minimapa:
+briga de galo robô no beco; carrinho de supermercado ladeira abaixo; vigilância sanitária no carrinho de pastel;
+tia fofoqueira bloqueando a calçada; assalto a pedestre (ajudar rende reputação).
+
+### 4.8 Subempregos
+Catador de pombos (Seu Zé do Pastel) · Motoboy de encomendas suspeitas (desviar de tias) ·
+Estátua viva (minijogo de não rir/não se mexer) · Motorista de ônibus Linha 666 (§4.9).
+
+### 4.9 Ônibus — “Linha 666 Expresso Buraco Fundo”
+Rotas reais do Vai de Ônibus (pontos de parada no mapa). Câmera interna com retrovisor tremendo,
+terço pendurado e rádio. Passageiros sobem/descem; barra de paciência coletiva
+(− buracos e freada forte, + chegar no horário). Pedestres fora da faixa na frente do ônibus.
+Freio de mão no meio da avenida e sair do banco pra resolver briga no corredor.
+
+### 4.10 Vida realista
+Moradia (quitinete → casa → apartamento, móveis, visitas) · Veículos (bicicleta, moto,
+populares, esportivos; combustível e oficina: cor, rodas, rebaixar, som) ·
+Roupas/lojas e brechós (kits de tribo) ·
+Emotes (“olhar pro chão ouvindo rock triste”, acenar, sentar no meio-fio) ·
+Relacionamentos por afinidade (jogadores: só online 18+) ·
+Economia (salário de bicos, recompensas, gastos com comida/gasolina/aluguel semanal).
+
+### 4.11 Tráfego e pedestres
+Pedestres nas calçadas do OSM, cruzando na faixa (e às vezes fora). IA de carros nas vias
+principais seguindo o grafo, semáforos simples. Densidade por bairro/horário. Instanciado + LOD, respeitando o streaming.
+
+### 4.12 Ciclo dia/noite e clima
+Relógio (1 dia = 48 min). Neblina da serra de manhã, chuva ocasional. Lojas abrem/fecham; mais guardas à noite no Centro.
+
+## 5. Elenco de NPCs fixos
+
+| NPC | Papel |
+|---|---|
+| Caramelo | Companheiro (nome escolhido pelo jogador) |
+| Seu Zé do Pastel | Feirante, primeiro patrão, ideias absurdas |
+| Seu Tião | Velho da cela, mentor das fugas |
+| Zé Profeta | Profeta do Centro, dá dicas |
+| Prefeito Acenildo Sorriso | Fictício. Na sacada acenando sem parar, sorriso congelado |
+| Fiscal Rogério | Fiscal da prefeitura; persegue obra irregular e o Caramelo |
+| Galera EMO da praça | Líder “Lúcifer da Silva” (nome de cena); tribo desbloqueável |
+| As Tias do Pombo | Alimentam pombos e dão bolsada |
+| Dona Neide | Passageira idosa recorrente do ônibus; reclama do ar-condicionado |
+
+## 6. Missões
+
+**Ato 1 — Chegada**
+- **M01 “O Sócio de Quatro Patas”** (tutorial): correr atrás do Caramelo que fugiu do Fiscal Rogério com uma linguiça → despistar (procurado nv.1) → dividir o último salgado → dar nome ao cachorro. Recompensa: Caramelo companheiro fixo.
+- **M02 “Carne de Primeira?”** (furtividade + Distrair): capturar 6 pombos na praça sem as Tias do Pombo verem (elas perseguem de bolsada). Recompensa: primeiro salário + item Pastel Misterioso (vida + efeito aleatório).
+- **M03 “Não É Uma Fase, Mãe!”**: comprar o kit EMO no brechó, aprender o emote, passar no teste de autenticidade. Recompensa: loja clandestina de veículos usados + missões da galera da praça.
+
+**Ato 2 — Trabalho e caos**
+- **M04 “Linha 666 — Expresso Buraco Fundo”**: rota completa no horário, desviar de crateras, frear pra pedestres; no fim, passageiro que não desce → luta no corredor. Recompensa: emprego repetível de motorista.
+- **M05 “Fuga em Câmera Lenta (Literalmente)”**: encomenda na prefeitura vira emboscada → fugir no carro velho batendo ≤3 vezes. Se preso, continua na cela e o Seu Tião ensina a fuga pelo esgoto. Recompensa: atalhos secretos nos becos.
+- **M06 “Assento Preferencial é Zona de Guerra”**: freio de mão no meio da rota → separar/nocautear baderneiros antes que quebrem o para-brisa. Recompensa: grana + reputação com idosos.
+- **M07 “As Profecias do Zé Profeta”**: seguir o Zé pelo Centro protegendo-o de seguranças → baú na praça. Recompensa: maleta (primeira casa/carro melhor) + tesouros no minimapa.
+- **M08 “Operação Tapa-Buraco (Com Pastel Velho)”**: tapar 10 buracos com massa vencida fugindo dos fiscais (ou lutando de pá). Recompensa: grana + buracos tapados permanentes.
+
+**Ato 3 — O Prefeito Acenildo**
+- **M09 “O Tchauzinho de Ouro”**: sabotar a aparição pública trocando o áudio do discurso por reclamações e barulhos de suspensão. Recompensa: reputação alta; desbloqueia M10.
+- **M10 “O Resgate do Seu Tião”**: deixar-se prender de propósito → carregar o Seu Tião até o baile da terceira idade sem ser pego. Recompensa: Passe Livre VIP (celas destrancadas, fuga de 5 s).
+- **M11 “Comício na Praça e Chuva de Ovos”**: levar multidão de ônibus, proteger dos seguranças enquanto idosos atiram ovos/bengalas até o prefeito fugir acenando. Recompensa: grana + desbloqueia o final.
+- **M12 “O Grande Assalto ao Cofre de Buracos”** (final): cofre da verba do asfalto atrás do quadro do prefeito → maior perseguição da cidade (barreiras, buracos, pedestres; procurado nv.5). Final: dinheiro devolvido, ruas asfaltadas da noite pro dia, prefeito acenando. Recompensa: muito dinheiro + modo livre com cidade asfaltada (opcional).
+
+## 7. Arquitetura técnica
+
+Manter a base atual: **three.js puro (ES modules) + streaming de blocos de 500 m + Web Worker**. Não migrar pra React Three Fiber nem Godot.
+
+### 7.1 Estrutura de pastas (alvo)
+
+```
+/src
+  main.js            (bootstrap, loop, estados de jogo)
+  core/              (events.js, input.js, time.js, save.js, rng.js)
+  world/             (terrain.js, chunks.js, roads.js, buildings.js, places.js, traffic.js, pedestrians.js)
+  player/            (player.js, camera.js, appearance.js, inventory.js)
+  vehicles/          (vehicle.js, damage.js, bus.js, spawnEscape.js)
+  combat/            (combat.js, moves.js, weapons.js)
+  npc/               (npc.js, ai.js, caramelo.js, zeProfeta.js, tiao.js)
+  wanted/            (wanted.js, police.js, prison.js, minigames/)
+  missions/          (missionSystem.js, steps/, dialogs.js)
+  events/            (dynamicEvents.js)
+  life/              (economy.js, housing.js, shops.js, relationships.js, emotes.js)
+  ui/                (hud.js, minimap.js, dialogUI.js, menus.js)
+  net/                 (só na Fase 9)
+/data/missions/*.json
+/data/dialogs/*.json
+/data/items.json, vehicles.json, clothes.json, npcs.json
+/tools/              (pipeline Python dos blocos, já existente)
+```
+
+Implementação atual mora em `web/` (main.js monolítico + `web/src/core/`). A migração pra essa árvore é gradual, fase a fase, sem quebrar o que roda.
+
+### 7.2 Padrões
+
+- Barramento de eventos (`events.emit('player:knockout', {...})`) ligando sistemas sem dependência direta.
+- Máquina de estados: `explorando | missao | prisao | dialogo | menu | onibus`.
+- Física: começa com a de veículo atual; para personagens e colisão com prédios, **Rapier (WASM)** com colisores só nos blocos carregados.
+- Personagens: .glb low-poly com esqueleto e animações (andar, correr, soco, chute, tonto, sentar, dirigir). Placeholders aceitáveis até a fase de arte.
+- Salvamento: localStorage/IndexedDB no solo; JSON versionado.
+- Desempenho: meta **60 FPS e < 400 MB** em PC comum. Pedestres/carros/árvores instanciados; IA só nos blocos próximos.
+
+### 7.3 Online (Fase 9)
+Node.js + Colyseus (salas por instância) · contas/persistência no Supabase (players, inventory, vehicles, houses, relationships, reports, blocks) ·
+voz por proximidade via WebRTC (LiveKit/PeerJS) com áudio espacial ·
+moderação (filtro, denúncia, bloqueio, silenciar, logs; relacionamentos e voz só 18+) · LGPD (termos, privacidade, exclusão de conta).
+
+## 8. Fases de implementação
+
+| Fase | Entrega |
+|---|---|
+| 0 | Modularizar main.js, barramento de eventos, máquina de estados, salvamento |
+| 1 | Personagem a pé, câmera 3ª pessoa, entrar/sair de veículos, Rapier |
+| 2 | Combate arcade + NPCs genéricos com IA básica |
+| 3 | Pedestres e tráfego + Caramelo |
+| 4 | Procurado, guarda municipal, veículo de fuga, dano, prisão + Seu Tião + 3 minigames |
+| 5 | Sistema de missões data-driven, diálogos, HUD de objetivos, eventos dinâmicos, Zé Profeta |
+| 6 | Missões M01–M03 (Ato 1) |
+| 7 | Economia, lojas, roupas, emotes, veículos à venda, oficina, moradia |
+| 8 | Ônibus + Missões M04–M12 (Atos 2 e 3) |
+| 9 | Online: contas, multiplayer, chats, relacionamentos 18+, moderação |
+
+Cada fase termina com: jogo rodando sem erros no console, FPS medido, e esta seção atualizada.
+
+## 9. Estado atual
+
+- **Base jogável (pré-GDD):** mundo real de Teresópolis em three.js — DEM IBGE 15 m + anel 90 m até a Baía, ruas drapeadas com corredor cut & fill, 79 mil prédios (detalhados no centro, instanciados no resto), 25.626 estabelecimentos clicáveis (OSM+Overture), 43/70 bairros com ponto/etiqueta, **streaming de blocos binários 500 m via Web Worker** (1 km detalhado / 3 km simplificado), **spawn fixo no Mirante do Soberbo**.
+- **Fase 0 (fundação, parcial):** `web/src/core/` com `events.js` (barramento), `state.js` (máquina de estados), `save.js` (localStorage versionado; posição **não** é salva — nascimento é sempre no Mirante), `time.js` (relógio do mundo, 1 dia = 48 min, no HUD) e `rng.js` (seed determinístico), fiados no `main.js` (eventos `chunk:loaded/unloaded`, `player:spawn`, `state:change`; save periódico + no fechar). Falta modularizar o restante do `main.js` (terrain/chunks/roads/places ainda monolíticos).
+- **FPS:** medição confiável exige a tela do usuário em primeiro plano — na aba oculta do app do agente o rAF é estrangulado (~1–20 FPS, não representativo). Heap JS medido aqui: **~40–60 MB** (meta <400 MB ✓). Contadores na tela: stats.js (FPS/MS/MEM) + linha própria (FPS · blocos · MB · hora do jogo).
+- **Minimapa:** PNG único do município (hillshade + ruas) gerado no pipeline — resolvido.
+- **Paredão no morro:** malha manual do Mirante removida; faces íngremes restantes são do próprio DEM IBGE em encosta extrema (anomalia de sombra conhecida da fonte).
+- **Próxima:** Fase 1 — personagem a pé (andar/correr/pular/agachar/interagir), câmera de 3ª pessoa a pé, **F** entrar/sair do veículo, Rapier com colisores dos blocos carregados.
