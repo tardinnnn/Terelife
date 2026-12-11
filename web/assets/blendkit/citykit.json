@@ -1,6 +1,6 @@
 {
   "car": { "file": "city-car/city-car.glb", "name": "Vulcar Hachura", "license": "royalty_free", "targetLen": 4.3 },
-  "tree": { "file": "city-tree/city-tree.glb", "name": "Lowpoly tree (with random season)", "license": "royalty_free", "targetH": 5.2, "decimate": 0.18 },
+  "tree": { "file": "city-tree/city-tree.glb", "name": "Lowpoly tree (with random season)", "license": "royalty_free", "targetH": 5.2, "decimate": 0.26 },
   "lamp": { "file": "street-lamp/street-lamp.glb", "name": "Street lamp", "license": "royalty_free", "targetH": 5.6 },
   "bench": { "file": "park-bench/park-bench.glb", "name": "Park bench", "license": "royalty_free", "targetH": 0.85 },
   "bin": { "file": "trash-bin/trash-bin.glb", "name": "Trash Bin", "license": "royalty_free", "targetH": 0.7 },

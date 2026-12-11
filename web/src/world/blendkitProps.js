@@ -287,8 +287,7 @@ const SLOTS = [
 const CITY_SLOTS = [
   { key: 'bench', dx: -2.8, dz: 4.2, ry: 0.5, targetH: 0.85 },
   { key: 'bin', dx: -2.2, dz: 3.4, ry: 0, targetH: 0.7 },
-  { key: 'bikeRack', dx: -3.6, dz: 0.8, ry: 0.15, targetH: 0.8 },
-  { key: 'bicycle', dx: -3.6, dz: 1.15, ry: 0.15, targetH: 1.05 },
+  { key: 'bikeRack', dx: -5.2, dz: 0.8, ry: 0.15, targetH: 0.55 },
   { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
   { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
   { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2, tint: [0.72, 1.06, 0.66] },

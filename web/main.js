@@ -1183,7 +1183,7 @@ function buildFarTerrain() {
       const dx = Math.min(wx - DEM.minX, DEM.minX + (DEM.nx - 1) * DEM.cell - wx);
       const dz = Math.min(wz - DEM.minZ, DEM.minZ + (DEM.nz - 1) * DEM.cell - wz);
       const inside = Math.min(dx, dz);
-      y -= 200 * sstep(0, 400, inside);
+      y -= 200 * sstep(0, 1200, inside);
     }
     pa.setY(i, y);
     const abs = h === null ? 0 : h + DEMFAR.datumElev;
@@ -1243,7 +1243,7 @@ function buildMiranteApron() {
 }
 
 // --- Streaming por blocos de 500 m (tools/build_chunks500.py; CHUNK_CELL na seção DEM)
-const FULL_RADIUS = 3, LOAD_RADIUS = 5, UNLOAD_RADIUS = 6;
+const FULL_RADIUS = 2, LOAD_RADIUS = 4, UNLOAD_RADIUS = 5; // detalhe ~1 km; menos blocos = menos tris/heap
 let chunkManifest = null;
 const chunkIndex = new Map();
 const loadedChunks = new Map();
@@ -1392,7 +1392,7 @@ function buildChunkProps(segs, group, cx, cz) {
   if (kit?.tree?.parts?.length && treeMats.length) {
     // Árvores BK DECIMADAS (~1-2k tris) instanciadas, teto de 36/bloco, sem sombra:
     // visual semi-realista a custo suportável. O resto das vagas fica sem árvore.
-    const bkTrees = treeMats.slice(0, 36);
+    const bkTrees = treeMats.slice(0, 24);
     registerTreeSpots(chunkKey(cx, cz), bkTrees.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s })));
     for (const part of kit.tree.parts) {
       const inst = new THREE.InstancedMesh(part.geometry, part.material, bkTrees.length);
@@ -1883,7 +1883,7 @@ function buildMiranteForest() {
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
   const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 7); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
-  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
+  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x46603c, roughness: 1, flatShading: true, envMapIntensity: 0.35 }), mats.length);
   const greens = [0x2e4d26, 0x3d5c33, 0x2a4626, 0x48683c, 0x36512e];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
@@ -2117,7 +2117,7 @@ function findSpawn() {
 
 // Bairro/lugar on_list mais perto (fallback do HUD quando não há rua nomeada a <=40 m)
 function nearestLocalityLabel(x, z) {
-  let best = null, bestD = 900;
+  let best = null, bestD = 2500;
   for (const p of localityPoints) {
     const d = Math.hypot(p.x - x, p.z - z);
     if (d < bestD) { bestD = d; best = p; }
@@ -2276,7 +2276,7 @@ function getRoadGraph() {
 }
 // Teleporte de teste (F3 / ?spawn=centro|alto|mirante): leva carro+jogador
 // pro lugar (via mais perto se o bloco já carregou) e o streaming corre atrás.
-function teleportToLocality(query) {
+async function teleportToLocality(query) {
   if (!carState || !playerState) return false;
   const q = (query || '').toLowerCase();
   let wx, wz;
@@ -2287,6 +2287,14 @@ function teleportToLocality(query) {
     if (!f) return false;
     const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]); wx = w.x; wz = w.z;
   }
+  // carrega os blocos do destino antes de soltar carro/jogador (senão o snap
+  // caía no fallback de blocos distantes e o teleporte "não ia")
+  const pcx = Math.floor(wx / CHUNK_CELL), pcz = Math.floor(wz / CHUNK_CELL);
+  const loads = [];
+  for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
+    loads.push(loadChunk(pcx + dx, pcz + dz, Math.max(Math.abs(dx), Math.abs(dz)) <= 2 ? 'full' : 'simple'));
+  }
+  await Promise.race([Promise.all(loads), new Promise((r) => setTimeout(r, 8000))]);
   let px = wx, pz = wz;
   const pool = nearSegPool(wx, wz);
   let bestD = Infinity;
@@ -2294,6 +2302,7 @@ function teleportToLocality(query) {
     const r = closestOnSegment(wx, wz, s.ax, s.az, s.bx, s.bz);
     if (r.dist < bestD) { bestD = r.dist; px = r.x; pz = r.z; carState.heading = Math.atan2(s.bx - s.ax, -(s.bz - s.az)); }
   }
+  if (bestD > 60) { px = wx; pz = wz; } // sem via por perto: fica no ponto do lugar, nunca no fallback distante
   carState.x = px; carState.z = pz; carState.speed = 0; carState.steer = 0;
   const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
   playerState.x = px - fx * 3.0; playerState.z = pz - fz * 3.0;
@@ -2304,6 +2313,7 @@ function teleportToLocality(query) {
   if (player) player.group.visible = true;
   if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
   camYaw = playerState.heading;
+  if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   updateChunks();
   events.emit('player:teleport', { local: query });
   return true;
@@ -2509,9 +2519,17 @@ async function init() {
     .then((ok) => { if (!ok) tryUpgradeAvatar(); })
     .catch(() => tryUpgradeAvatar());
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
-  mission = { stage: SAVE.missionProgress.m01?.stage ?? 0, t: 0, left: 20, loseT: 0, target: null };
-  if (mission.stage < 4) missionSetStage(mission.stage);
-  else if (!SAVE.missionProgress.m01?.done) openNamePanel();
+  snackFallback = computeSnackFallback();
+  const freshMission = !SAVE.missionProgress.m01;
+  mission = { stage: 0, t: 0, left: 20, loseT: 0, target: null };
+  if (freshMission) {
+    await teleportToLocality('centro'); // M01 abre no Centro, perto do açougue (GDD)
+    missionSetStage(0);
+  } else {
+    mission.stage = SAVE.missionProgress.m01?.stage ?? 0;
+    if (mission.stage < 4) missionSetStage(mission.stage);
+    else if (!SAVE.missionProgress.m01?.done) openNamePanel();
+  }
   loadingEl.style.display = 'none'; // mundo pronto — resto do init é opcional e roda atrás
   const spawnParam = new URLSearchParams(location.search).get('spawn');
   if (spawnParam) teleportToLocality(spawnParam);
@@ -3153,10 +3171,12 @@ function updateDiagPanel() {
     const k = b.dataset.diag;
     const on = k === 'post' ? postLevel >= 0 : k === 'gtao' ? !!gtaoPass?.enabled : k === 'bloom' ? !!bloomPass?.enabled : k === 'shadow' ? sun.castShadow : diagTraffic;
     b.classList.toggle('off', !on);
+    b.textContent = `${b.dataset.label || b.dataset.diag} ${on ? 'ON' : 'OFF'}`;
   });
 }
 function initDiagPanel() {
   document.querySelectorAll('#diag-panel [data-diag]').forEach((b) => {
+    b.dataset.label = b.textContent;
     b.addEventListener('click', () => {
       const k = b.dataset.diag;
       if (k === 'post') applyPostLevel(postLevel >= 0 ? -1 : 1);
@@ -3174,6 +3194,7 @@ function initDiagPanel() {
 
 // --- Missão 01 "O Sócio de Quatro Patas" (tutorial) -------------------------
 let mission = null;
+let snackFallback = null; // ponto fixo da barraca (carrinho BK do Mirante) se nada aparecer carregado
 let missionNameOpen = false;
 let fiscal = null;
 let objectiveTimer = 0;
@@ -3186,6 +3207,13 @@ function missionTargetPos() {
   return playerState ? { x: playerState.x, z: playerState.z } : null;
 }
 
+function computeSnackFallback() {
+  if (!carState) return null;
+  const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+  const rx = -fz, rz = fx;
+  return { x: carState.x + rx * 6.2 + fx * 3.6, z: carState.z + rz * 6.2 + fz * 3.6, name: 'a barraca de pastel' };
+}
+
 function findSnackTarget() {
   let best = null, bestD = Infinity;
   for (const ch of loadedChunks.values()) {
@@ -3195,6 +3223,11 @@ function findSnackTarget() {
       const d = Math.hypot(w.x - playerState.x, w.z - playerState.z);
       if (d < bestD) { bestD = d; best = { x: w.x, z: w.z, name: fictionalBrandName(f.properties.name) }; }
     }
+  }
+  if (best && bestD <= 800) return best;
+  if (snackFallback) {
+    const df = Math.hypot(snackFallback.x - playerState.x, snackFallback.z - playerState.z);
+    if (!best || df < bestD) return snackFallback;
   }
   return best || { x: playerState.x, z: playerState.z, name: 'a barraca de pastel' };
 }

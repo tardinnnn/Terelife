@@ -70,7 +70,7 @@ export class PedestrianManager {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 1.0;
-      if (this.walkers.length < 12) this.spawnOne(focus); // teto menor: pedestre Rocketbox é malha pesada animada
+      if (this.walkers.length < 8) this.spawnOne(focus); // teto menor: pedestre Rocketbox é malha pesada animada
     }
     for (let i = this.walkers.length - 1; i >= 0; i--) {
       const w = this.walkers[i];
@@ -97,7 +97,7 @@ export class PedestrianManager {
       w.mesh.group.position.set(w.x, w.y, w.z);
       w.mesh.group.rotation.set(0, w.heading, 0);
       if (w.rigMixer) {
-        if (Math.hypot(w.x - focus.x, w.z - focus.z) < 100) w.rigMixer.update(dt); // longe: congela animação do rig
+        if (Math.hypot(w.x - focus.x, w.z - focus.z) < 70) w.rigMixer.update(dt); // longe: congela animação do rig
       } else {
         w.mesh.legL.rotation.x = swing;
         w.mesh.legR.rotation.x = -swing;
