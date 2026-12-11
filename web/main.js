@@ -13,6 +13,7 @@ import { events } from './src/core/events.js';
 import { gameState } from './src/core/state.js';
 import { SAVE, persistSave } from './src/core/save.js';
 import { gameClock } from './src/core/time.js';
+import { buildPlayerMesh, createPlayerState, updatePlayer } from './src/player/player.js';
 
 // ---------------------------------------------------------------------------
 // Teresópolis Open World — Protótipo Parte 1 (visual v2)
@@ -1904,8 +1905,8 @@ function computeMiranteFrame(features = roadFeatures) {
 
 function findSpawn() {
   // Ponto fixo de nascimento: terraço do Mirante do Soberbo, de frente pro vale (como no vídeo)
-  const x = MIRANTE.x + MIRANTE.vx * 34 - MIRANTE.ux * 6;
-  const z = MIRANTE.z + MIRANTE.vz * 34 - MIRANTE.uz * 6;
+  const x = MIRANTE.x + MIRANTE.vx * 3 - MIRANTE.ux * 6;
+  const z = MIRANTE.z + MIRANTE.vz * 3 - MIRANTE.uz * 6;
   return { x, z, heading: Math.atan2(MIRANTE.vx, -MIRANTE.vz) };
 }
 
@@ -1974,6 +1975,10 @@ let composer = null;
 let gtaoPass = null;
 let stats = null;
 let carState = null, car = null, cameraMode = 0;
+let controlMode = 'foot';
+let player = null, playerState = null;
+let camYaw = 0, camPitch = 0.35;
+let focusX = 0, focusZ = 0, focusHeading = 0;
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
@@ -2036,7 +2041,18 @@ async function init() {
   scene.add(car.group);
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
-  car.group.position.set(carState.x, 0, carState.z);
+  car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
+  car.group.rotation.y = -carState.heading;
+  // personagem a pé (Fase 1): nasce ao lado do carro, no terraço do Mirante
+  player = buildPlayerMesh(SAVE.player.appearance);
+  scene.add(player.group);
+  {
+    const fx0 = Math.sin(carState.heading), fz0 = -Math.cos(carState.heading);
+    const px = carState.x - fx0 * 3.0, pz = carState.z - fz0 * 3.0;
+    playerState = createPlayerState(px, pz, terrainHeight(px, pz), Math.atan2(-fx0, -fz0));
+    player.group.position.set(px, playerState.y, pz);
+    player.group.rotation.y = playerState.heading;
+  }
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
   window.addEventListener('beforeunload', persistSave);
@@ -2048,6 +2064,12 @@ async function init() {
     const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
     camPos.set(carState.x - fx * 9.5, terrainHeight(carState.x - fx * 9.5, carState.z - fz * 9.5) + 4.2, carState.z - fz * 9.5);
   }
+
+  if (playerState) {
+    const fx0 = Math.sin(carState.heading), fz0 = -Math.cos(carState.heading);
+    camYaw = Math.atan2(-fx0, -fz0); // câmera atrás do jogador, no eixo do carro (carro fica à esquerda no quadro)
+  }
+  registerFootOrbit();
 
   stats = new Stats();
   stats.showPanel = 0;
@@ -2087,7 +2109,11 @@ async function init() {
 
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] streaming: ${loadedChunks.size} blocos carregados`);
-  window.__terelife = { events, gameState, SAVE, gameClock, persistSave };
+  window.__terelife = {
+    events, gameState, SAVE, gameClock, persistSave,
+    get controlMode() { return controlMode; },
+    get playerState() { return playerState; },
+  };
 }
 
 init().catch((err) => {
@@ -2108,9 +2134,22 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR' && carState && car) {
     const spawn = findSpawn();
     carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
+    if (playerState) {
+      const fx0 = Math.sin(spawn.heading), fz0 = -Math.cos(spawn.heading);
+      playerState.x = spawn.x - fx0 * 3.0;
+      playerState.z = spawn.z - fz0 * 3.0;
+      playerState.y = terrainHeight(playerState.x, playerState.z);
+      playerState.vy = 0;
+      playerState.heading = Math.atan2(-fx0, -fz0);
+    }
+    controlMode = 'foot';
+    if (player) player.group.visible = true;
     spawnView = true;
   }
-  if (e.code === 'KeyC') cameraMode = (cameraMode + 1) % 3;
+  if (e.code === 'KeyC' && controlMode === 'car') cameraMode = (cameraMode + 1) % 3;
+  if (e.code === 'KeyC' && controlMode === 'foot' && playerState) playerState.crouch = !playerState.crouch;
+  if (e.code === 'KeyF') toggleVehicle();
+  if (e.code === 'KeyE' && controlMode === 'foot') interactNearest();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('resize', () => {
@@ -2130,6 +2169,12 @@ const camPos = new THREE.Vector3(0, 6, 12);
 
 function step(dt) {
   gameClock.update(dt);
+  if (controlMode === 'car') stepCar(dt);
+  else stepFoot(dt);
+  stepCommon(dt);
+}
+
+function stepCar(dt) {
   const throttle = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
   const steerIn = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
   const handbrake = keys.has('Space');
@@ -2151,6 +2196,7 @@ function step(dt) {
   carState.z += fz * carState.speed * dt;
   carState.x = THREE.MathUtils.clamp(carState.x, -16000, 16000);
   carState.z = THREE.MathUtils.clamp(carState.z, -16000, 16000);
+  focusX = carState.x; focusZ = carState.z; focusHeading = carState.heading;
 
   const carY = roadHeightAt(carState.x, carState.z);
   const hF = roadHeightAt(carState.x + fx * 1.45, carState.z + fz * 1.45);
@@ -2205,16 +2251,129 @@ function step(dt) {
   for (const c of clouds) { c.position.x += dt * 3; if (c.position.x > 9000) c.position.x = -9000; }
   waterTex.offset.y -= dt * 0.02;
 
-  speedEl.textContent = String(Math.round(Math.abs(carState.speed) * 3.6));
+}
+
+function stepFoot(dt) {
+  const input = {
+    f: keys.has('KeyW') || keys.has('ArrowUp'),
+    b: keys.has('KeyS') || keys.has('ArrowDown'),
+    l: keys.has('KeyA') || keys.has('ArrowLeft'),
+    r: keys.has('KeyD') || keys.has('ArrowRight'),
+    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+    jump: keys.has('Space'),
+    crouch: playerState.crouch,
+  };
+  const res = updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes);
+  player.group.position.set(playerState.x, playerState.y, playerState.z);
+  player.group.rotation.y = playerState.heading;
+  player.group.scale.set(1, playerState.crouch ? 0.78 : 1, 1);
+  player.legL.rotation.x = res.swing;
+  player.legR.rotation.x = -res.swing;
+  player.armL.rotation.x = -res.swing * 0.8;
+  player.armR.rotation.x = res.swing * 0.8;
+  // carro parado desacelera sozinho
+  car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
+  car.group.rotation.y = -carState.heading;
+  if (Math.abs(carState.speed) > 0.02) {
+    carState.speed -= carState.speed * 0.6 * dt;
+    const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+    carState.x += fx * carState.speed * dt;
+    carState.z += fz * carState.speed * dt;
+    const carY = roadHeightAt(carState.x, carState.z);
+    car.group.position.set(carState.x, carY, carState.z);
+    car.group.rotation.y = -carState.heading;
+    for (const w of car.wheels) w.spinner.rotation.x += (carState.speed / 0.34) * dt;
+  }
+  // câmera orbital em 3ª pessoa (arrastar o mouse gira)
+  const dist = 8.5;
+  const desired = new THREE.Vector3(
+    playerState.x + Math.sin(camYaw) * Math.cos(camPitch) * dist,
+    playerState.y + 1.6 + Math.sin(camPitch) * dist,
+    playerState.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
+  );
+  desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 0.8);
+  camPos.lerp(desired, 1 - Math.exp(-dt * 10));
+  camera.position.copy(camPos);
+  camera.lookAt(playerState.x, playerState.y + 1.55, playerState.z);
+  focusX = playerState.x; focusZ = playerState.z;
+  focusHeading = Math.atan2(-Math.sin(playerState.heading), Math.cos(playerState.heading));
+}
+
+function registerFootOrbit() {
+  let dragging = false, lx = 0, ly = 0;
+  canvas.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging || controlMode !== 'foot') return;
+    camYaw -= (e.clientX - lx) * 0.005;
+    camPitch = THREE.MathUtils.clamp(camPitch + (e.clientY - ly) * 0.004, -0.05, 1.15);
+    lx = e.clientX; ly = e.clientY;
+  });
+  window.addEventListener('pointerup', () => { dragging = false; });
+}
+
+function toggleVehicle() {
+  if (!playerState || !carState) return;
+  if (controlMode === 'foot') {
+    if (Math.hypot(playerState.x - carState.x, playerState.z - carState.z) > 4.5) return;
+    controlMode = 'car';
+    player.group.visible = false;
+    spawnView = false;
+    events.emit('player:enterVehicle', {});
+  } else {
+    controlMode = 'foot';
+    player.group.visible = true;
+    const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
+    playerState.x = carState.x - fx * 3.0;
+    playerState.z = carState.z - fz * 3.0;
+    playerState.y = terrainHeight(playerState.x, playerState.z);
+    playerState.vy = 0;
+    playerState.heading = Math.atan2(-fx, -fz);
+    carState.speed *= 0.3;
+    camYaw = Math.atan2(camPos.x - playerState.x, camPos.z - playerState.z);
+    events.emit('player:exitVehicle', {});
+  }
+}
+
+function interactNearest() {
+  if (Math.hypot(playerState.x - carState.x, playerState.z - carState.z) < 4.5) {
+    toggleVehicle();
+    return;
+  }
+  let best = null, bestD = 7;
+  for (const ch of loadedChunks.values()) {
+    for (const f of (ch.points?.userData.features || [])) {
+      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      const d = Math.hypot(w.x - playerState.x, w.z - playerState.z);
+      if (d < bestD) { bestD = d; best = f; }
+    }
+  }
+  const popup = document.getElementById('place-popup');
+  if (best) {
+    popup.querySelector('.pp-name').textContent = best.properties.name;
+    popup.querySelector('.pp-cat').textContent = `${best.properties.category} • ${best.properties.sources.join(' + ')}`;
+    popup.style.display = 'block';
+    events.emit('player:interact', { type: 'place', place: best.properties, distance: bestD });
+  } else {
+    events.emit('player:interact', { type: 'none' });
+  }
+}
+
+function stepCommon(dt) {
+  sun.position.set(focusX + SUN_DIR.x * 1500, SUN_DIR.y * 1500, focusZ + SUN_DIR.z * 1500);
+  sun.target.position.set(focusX, 0, focusZ);
+  sun.target.updateMatrixWorld();
+  for (const c of clouds) { c.position.x += dt * 3; if (c.position.x > 9000) c.position.x = -9000; }
+  waterTex.offset.y -= dt * 0.02;
+  speedEl.textContent = String(Math.round(Math.abs(controlMode === 'car' ? carState.speed : playerState.speedNow) * 3.6));
   streetTimer -= dt;
   if (streetTimer <= 0) {
     streetTimer = 0.18;
-    streetEl.textContent = nearestStreetLabel(carState.x, carState.z) || 'Teresópolis';
+    streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'Teresópolis';
   }
   chunkTimer -= dt;
   if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }
   minimapTimer -= dt;
-  if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap(carState); }
+  if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap({ x: focusX, z: focusZ, heading: focusHeading }); }
 }
 
 let fpsFrames = 0, fpsTime = performance.now();
