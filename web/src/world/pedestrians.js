@@ -8,7 +8,7 @@ const SHIRT_COLORS = [0xe63946, 0x457b9d, 0x2a9d8f, 0xe9c46a, 0xf4a261, 0x9b2226
 export class PedestrianManager {
   constructor(scene, deps) {
     this.scene = scene;
-    this.deps = deps; // {terrainHeight, getGraph, pointOnRoadNear(x,z,minR,maxR) -> {x,z,seg,t,side}}
+    this.deps = deps; // {terrainHeight, getGraph, pointOnRoadNear, makeRocketboxWalker?() -> {group, mixer}|null}
     this.walkers = [];
     this.spawnTimer = 0;
   }
@@ -16,10 +16,18 @@ export class PedestrianManager {
   spawnOne(focus) {
     const pt = this.deps.pointOnRoadNear(focus.x, focus.z, 45, 280);
     if (!pt || !pt.seg) return;
-    const mesh = buildPlayerMesh(randomAppearance());
+    let mesh = buildPlayerMesh(randomAppearance());
+    let rigMixer = null;
+    const rb = this.deps.makeRocketboxWalker?.();
+    if (rb) {
+      // Rocketbox: malha skinned animada pelo mixer (sem pivôs procedurais)
+      const dummy = () => new THREE.Group();
+      mesh = { group: rb.group, legL: dummy(), legR: dummy(), armL: dummy(), armR: dummy() };
+      rigMixer = rb.mixer;
+    }
     this.scene.add(mesh.group);
     this.walkers.push({
-      mesh, seg: pt.seg, t: pt.t, side: pt.side,
+      mesh, rigMixer, seg: pt.seg, t: pt.t, side: pt.side,
       dir: Math.random() > 0.5 ? 1 : -1,
       speed: 1.2 + Math.random() * 0.6,
       x: pt.x, z: pt.z, y: 0, heading: 0, walkPhase: Math.random() * 6,
@@ -88,10 +96,14 @@ export class PedestrianManager {
       const swing = Math.sin(w.walkPhase) * 0.55;
       w.mesh.group.position.set(w.x, w.y, w.z);
       w.mesh.group.rotation.set(0, w.heading, 0);
-      w.mesh.legL.rotation.x = swing;
-      w.mesh.legR.rotation.x = -swing;
-      w.mesh.armL.rotation.x = -swing * 0.8;
-      w.mesh.armR.rotation.x = swing * 0.8;
+      if (w.rigMixer) {
+        w.rigMixer.update(dt);
+      } else {
+        w.mesh.legL.rotation.x = swing;
+        w.mesh.legR.rotation.x = -swing;
+        w.mesh.armL.rotation.x = -swing * 0.8;
+        w.mesh.armR.rotation.x = swing * 0.8;
+      }
     }
   }
 }

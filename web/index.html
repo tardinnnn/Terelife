@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Teresópolis Open World — Protótipo Parte 1</title>
-  <link rel="stylesheet" href="./style.css?v=21" />
+  <link rel="stylesheet" href="./style.css?v=23" />
   <script type="importmap">
     {
       "imports": {
@@ -35,7 +35,7 @@
     <strong>F</strong> entrar/sair do carro · <strong>E</strong> interagir · <strong>Shift</strong> correr · arrastar: câmera (a pé)<br>
     <strong>Mouse</strong> soco (segurar = forte) · <strong>K</strong> chute · <strong>L</strong> esquiva · <strong>botão direito</strong> bloquear<br>
     <strong>Tab</strong> fixar alvo · <strong>1-4</strong> especiais · <strong>V</strong> arma · <strong>J/U/B</strong> comandos do Caramelo · <strong>H</strong> seguir/parar<br>
-    <strong>O</strong> personalizar avatar · <strong>P</strong> modo foto · <strong>T</strong> selfie · rodinha: zoom da câmera
+    <strong>O</strong> personalizar avatar · <strong>N</strong> trocar personagem · <strong>P</strong> modo foto · <strong>T</strong> selfie · rodinha: zoom
     <br><span id="stats-line">—</span>
   </div>
 
@@ -73,12 +73,26 @@
     <div class="av-row"><span>Camisa</span><input id="av-camisa" type="color" /></div>
     <div class="av-row"><span>Calça</span><input id="av-calca" type="color" /></div>
     <div class="av-row"><span>Sapato</span><input id="av-sapato" type="color" /></div>
+    <button id="av-trocar" type="button">Trocar personagem (Rocketbox)</button>
+  </div>
+
+  <div id="char-select">
+    <div class="cs-box">
+      <div class="cs-title">ESCOLHA SEU PERSONAGEM</div>
+      <div class="cs-sub">Avatares Microsoft Rocketbox · clique pra ver em 3D, depois confirme</div>
+      <div id="cs-grid"></div>
+      <div id="cs-status">Carregando…</div>
+      <div class="cs-actions">
+        <button id="cs-confirm" type="button">Usar este personagem</button>
+        <button id="cs-cancel" type="button">Cancelar</button>
+      </div>
+    </div>
   </div>
 
   <div id="place-popup"><div class="pp-name"></div><div class="pp-cat"></div></div>
 
   <div id="loading" class="panel">Carregando Teresópolis do OpenStreetMap…</div>
 
-  <script type="module" src="./main.js?v=21"></script>
+  <script type="module" src="./main.js?v=23"></script>
 </body>
 </html>

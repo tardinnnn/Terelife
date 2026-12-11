@@ -21,6 +21,10 @@ import { PedestrianManager } from './src/world/pedestrians.js';
 import { buildRoadGraph } from './src/world/roadGraph.js';
 import { Caramelo } from './src/npc/caramelo.js';
 import { tryLoadGlbAvatar, applyAppearanceMorphs } from './src/player/avatarGlb.js';
+import {
+  ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips,
+  normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
+} from './src/player/rocketbox.js';
 import { StorefrontManager } from './src/world/storefront.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
@@ -2024,6 +2028,10 @@ let storefrontManager = null;
 let glbAvatar = null, avatarMixer = null;
 let footCamDist = 5.2; // câmera social próxima (GDD 4.13); rodinha ajusta 1.1–9 m
 let photoMode = false, selfieMode = false;
+let rocketboxRig = null; // {rig, holder, baseScale, id} do avatar Rocketbox do jogador
+let pedTemplates = []; // modelos Rocketbox prontos pra clonar nos pedestres
+let charSelectOpen = false, charPreviewId = null, charLoadToken = 0, previewYaw = 0;
+let previewX = 0, previewY = 0, previewZ = 0; // palco da prévia (longe do carro do spawn)
 let roadGraph = null, roadGraphDirty = true;
 function getRoadGraph() {
   if (roadGraphDirty) {
@@ -2114,6 +2122,11 @@ async function init() {
     terrainHeight,
     getGraph: () => getRoadGraph(),
     pointOnRoadNear: (x, z, minR, maxR) => pointOnRoadNear(x, z, minR, maxR),
+    makeRocketboxWalker: () => {
+      if (!pedTemplates.length) return null;
+      const t = pedTemplates[Math.floor(Math.random() * pedTemplates.length)];
+      return cloneRocketboxWalker(t, 1.6 + Math.random() * 0.25);
+    },
   });
   caramelo = new Caramelo(scene, { terrainHeight, roadHeightAt, events });
   storefrontManager = new StorefrontManager(scene, {
@@ -2158,7 +2171,15 @@ async function init() {
   attachWeaponMount();
   refreshWeaponMesh();
   initAvatarPanel();
-  tryUpgradeAvatar(); // .glb MakeHuman se houver web/assets/avatar/manifest.json; senão segue procedural
+  initCharSelect();
+  loadRocketboxClips().catch(() => {});
+  loadPedTemplates().catch(() => {});
+  if (SAVE.player.appearance.rocketbox) {
+    loadRocketboxForPlayer(SAVE.player.appearance.rocketbox).catch(() => {});
+  } else {
+    tryUpgradeAvatar(); // .glb MakeHuman se houver manifest com ?glb=1; senão segue procedural
+    if (!location.search.includes('glb')) openCharSelect(); // primeira vez: escolher o personagem
+  }
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
@@ -2248,7 +2269,11 @@ async function init() {
     get photoMode() { return photoMode; },
     get selfieMode() { return selfieMode; },
     get footCamDist() { return footCamDist; },
+    get rocketboxRig() { return rocketboxRig; },
+    get pedTemplates() { return pedTemplates; },
+    get charSelectOpen() { return charSelectOpen; },
     camera, rebuildAvatar, toggleAvatarPanel, togglePhotoMode,
+    openCharSelect, closeCharSelect, loadRocketboxForPlayer,
   };
 }
 
@@ -2308,10 +2333,12 @@ window.addEventListener('keydown', (e) => {
   if (!typing) {
     if (e.code === 'KeyO') toggleAvatarPanel();
     if (e.code === 'KeyP') togglePhotoMode();
-    if (e.code === 'KeyT' && controlMode === 'foot') {
+    if (e.code === 'KeyT' && controlMode === 'foot' && !charSelectOpen) {
       selfieMode = !selfieMode;
       events.emit('camera:selfie', { on: selfieMode });
     }
+    if (e.code === 'KeyN' && controlMode === 'foot' && !charSelectOpen) openCharSelect();
+    if (e.code === 'Escape' && charSelectOpen) closeCharSelect(false);
   }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -2484,6 +2511,14 @@ function attachWeaponMount() {
 // Reconstrói o avatar procedural a partir do SAVE (ou ajusta morphs/escala do .glb).
 function rebuildAvatar() {
   if (!playerState) return;
+  if (rocketboxRig) {
+    const app = SAVE.player.appearance;
+    const s = rocketboxRig.baseScale;
+    rocketboxRig.holder.scale.set(s * (app.build || 1), s * ((app.altura || 1.75) / 1.75), s * (app.build || 1));
+    attachWeaponMount();
+    refreshWeaponMesh();
+    return;
+  }
   if (glbAvatar) {
     applyAppearanceMorphs(glbAvatar.root, SAVE.player.appearance);
     const app = SAVE.player.appearance;
@@ -2494,7 +2529,7 @@ function rebuildAvatar() {
   }
   if (player) {
     scene.remove(player.group);
-    disposeObject(player.group);
+    if (!player.rocketboxId) disposeObject(player.group); // clone Rocketbox compartilha o cache
   }
   player = buildPlayerMesh(SAVE.player.appearance);
   scene.add(player.group);
@@ -2608,6 +2643,141 @@ async function tryUpgradeAvatar() {
     avatarMixer.clipAction(loaded.clips[0]).play();
   }
   events.emit('avatar:glbLoaded', {});
+}
+
+// --- Avatar Rocketbox + seletor de personagem (tecla N) ---------------------
+async function loadRocketboxForPlayer(id) {
+  const entry = ROCKETBOX_AVATARS.find((a) => a.id === id);
+  if (!entry || !playerState) return false;
+  const token = ++charLoadToken;
+  const [model, clips] = await Promise.all([loadRocketboxModel(id), loadRocketboxClips()]);
+  if (token !== charLoadToken) return false;
+  const app = SAVE.player.appearance;
+  if (player) {
+    scene.remove(player.group);
+    if (!player.rocketboxId) disposeObject(player.group); // clone Rocketbox compartilha geo/textura do cache
+  }
+  const { holder, baseScale } = normalizeAvatar(model, 1.75);
+  const u = (app.altura || 1.75) / 1.75;
+  const dummy = (x, y) => {
+    const g = new THREE.Group();
+    g.position.set(x, y, 0);
+    return g;
+  };
+  player = {
+    group: holder,
+    legL: dummy(-0.095 * u, 0.90 * u), legR: dummy(0.095 * u, 0.90 * u),
+    armL: dummy(-0.24 * u, 1.43 * u), armR: dummy(0.24 * u, 1.43 * u),
+    head: dummy(0, 1.55 * u), rocketboxId: id,
+  };
+  scene.add(holder);
+  holder.position.set(playerState.x, playerState.y, playerState.z);
+  holder.rotation.y = playerState.heading;
+  glbAvatar = null;
+  if (avatarMixer) { avatarMixer.stopAllAction(); avatarMixer = null; }
+  rocketboxRig = { rig: new RocketboxRig(model, entry.gender, clips), holder, baseScale, id };
+  const alturaF = (app.altura || 1.75) / 1.75;
+  holder.scale.set(baseScale * (app.build || 1), baseScale * alturaF, baseScale * (app.build || 1));
+  attachWeaponMount();
+  refreshWeaponMesh();
+  events.emit('avatar:rocketboxLoaded', { id });
+  return true;
+}
+
+async function loadPedTemplates() {
+  const ids = ['Female_Adult_01', 'Female_Adult_02', 'Female_Adult_03', 'Male_Adult_01', 'Male_Adult_02', 'Male_Adult_03'];
+  const clips = await loadRocketboxClips();
+  for (const pid of ids) {
+    try {
+      const src = await loadRocketboxModel(pid);
+      const entry = ROCKETBOX_AVATARS.find((a) => a.id === pid);
+      pedTemplates.push({ src, gender: entry.gender, clips });
+    } catch {
+      // pedestre segue procedural se o modelo faltar
+    }
+  }
+  events.emit('npc:rocketboxReady', { count: pedTemplates.length });
+}
+
+function setCharStatus(t) {
+  const el = document.getElementById('cs-status');
+  if (el) el.textContent = t;
+}
+
+function markSelected(id) {
+  document.querySelectorAll('.cs-item').forEach((el) => el.classList.toggle('selected', el.dataset.id === id));
+}
+
+async function previewAvatar(id) {
+  charPreviewId = id;
+  markSelected(id);
+  setCharStatus(`Carregando ${id}…`);
+  const ok = await loadRocketboxForPlayer(id);
+  setCharStatus(ok ? `${id} pronto — ele gira sozinho; confirma abaixo` : `Falha ao carregar ${id}`);
+}
+
+function initCharSelect() {
+  const grid = document.getElementById('cs-grid');
+  if (!grid) return;
+  for (const av of ROCKETBOX_AVATARS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cs-item';
+    b.dataset.id = av.id;
+    const img = document.createElement('img');
+    img.alt = av.label;
+    img.src = `./assets/rocketbox/${av.id}/${av.id}_thumb.jpg`;
+    const span = document.createElement('span');
+    span.textContent = av.label;
+    b.append(img, span);
+    b.addEventListener('click', () => previewAvatar(av.id));
+    grid.appendChild(b);
+  }
+  document.getElementById('cs-confirm')?.addEventListener('click', () => closeCharSelect(true));
+  document.getElementById('cs-cancel')?.addEventListener('click', () => closeCharSelect(false));
+  document.getElementById('av-trocar')?.addEventListener('click', () => openCharSelect());
+}
+
+function openCharSelect() {
+  if (!playerState || controlMode !== 'foot' || charSelectOpen) return;
+  charSelectOpen = true;
+  if (photoMode) togglePhotoMode();
+  selfieMode = false;
+  const el = document.getElementById('char-select');
+  if (el) el.style.display = 'flex';
+  gameState.set('menu');
+  playerState.vy = 0;
+  playerState.y = terrainHeight(playerState.x, playerState.z);
+  previewYaw = playerState.heading;
+  // palco um pouco atrás do jogador, longe do carro (a câmera orbita a 3,1 m)
+  let px = 0, pz = 1;
+  if (carState) {
+    px = playerState.x - carState.x; pz = playerState.z - carState.z;
+    const pl = Math.hypot(px, pz) || 1;
+    px /= pl; pz /= pl;
+  }
+  previewX = playerState.x + px * 4;
+  previewZ = playerState.z + pz * 4;
+  previewY = terrainHeight(previewX, previewZ);
+  previewAvatar(SAVE.player.appearance.rocketbox || ROCKETBOX_AVATARS[0].id);
+  events.emit('avatar:selectOpen', {});
+}
+
+function closeCharSelect(confirm) {
+  if (!charSelectOpen) return;
+  charSelectOpen = false;
+  const el = document.getElementById('char-select');
+  if (el) el.style.display = 'none';
+  gameState.set('explorando');
+  if (confirm && charPreviewId) {
+    SAVE.player.appearance.rocketbox = charPreviewId;
+    persistSave();
+    events.emit('avatar:selected', { id: charPreviewId });
+  } else {
+    const confirmed = SAVE.player.appearance.rocketbox;
+    if (confirmed && confirmed !== charPreviewId) loadRocketboxForPlayer(confirmed).catch(() => {});
+    else if (!confirmed) { rocketboxRig = null; rebuildAvatar(); }
+  }
 }
 
 function carameloBond() {
@@ -2762,6 +2932,22 @@ function damagePlayer(dmg) {
 }
 
 function stepFoot(dt) {
+  if (charSelectOpen && playerState) {
+    // prévia do seletor: avatar girando, câmera de frente — sem input de jogo
+    previewYaw += dt * 0.55;
+    player.group.position.set(previewX, previewY, previewZ);
+    player.group.rotation.y = previewYaw;
+    if (rocketboxRig) rocketboxRig.rig.setState('idle');
+    const fx = -Math.sin(previewYaw), fz = -Math.cos(previewYaw);
+    const cx = previewX + fx * 3.1, cz = previewZ + fz * 3.1;
+    camera.position.set(cx, Math.max(previewY + 1.5, terrainHeight(cx, cz) + 0.7), cz);
+    // alvo deslocado pra direita: o avatar fica à esquerda, livre do painel lateral
+    const rx = -fz, rz = fx;
+    camera.lookAt(previewX + rx * 1.05, previewY + 1.15, previewZ + rz * 1.05);
+    camPos.copy(camera.position);
+    focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
+    return;
+  }
   const input = {
     f: keys.has('KeyW') || keys.has('ArrowUp'),
     b: keys.has('KeyS') || keys.has('ArrowDown'),
@@ -2806,6 +2992,10 @@ function stepFoot(dt) {
   player.legR.rotation.x = -res.swing;
   player.armL.rotation.x = -res.swing * 0.8;
   player.armR.rotation.x = res.swing * 0.8;
+  if (rocketboxRig) {
+    const sp = playerState.speedNow;
+    rocketboxRig.rig.setState(sp < 0.15 ? 'idle' : (res.sprinting || sp > 6.2 ? 'run' : 'walk'));
+  }
   if (combat && combat.armT > 0) player.armR.rotation.x = -2.1;
   if (res.dodging) dodgeT = 0.35;
   if (dodgeT > 0) {
@@ -2938,6 +3128,7 @@ function stepCommon(dt) {
     carHeading: carState.heading,
   });
   if (avatarMixer) avatarMixer.update(dt);
+  if (rocketboxRig && controlMode === 'foot') rocketboxRig.rig.update(dt);
   if (storefrontManager) storefrontManager.update(dt, { x: focusX, z: focusZ });
   if (vitalBarsEl) {
     vitalBarsEl.style.display = controlMode === 'foot' ? 'block' : 'none';

@@ -78,6 +78,37 @@ body.photo-mode #avatar-panel { display: none !important; }
 
 #weapon-line { font-size: 11px; color: #ffd23f; margin-top: 5px; letter-spacing: 0.4px; font-weight: 700; }
 
+/* seletor de personagem Rocketbox (N / primeira vez) */
+#char-select {
+  position: fixed; inset: 0; z-index: 40; display: none;
+  align-items: stretch; justify-content: flex-end;
+  background: linear-gradient(90deg, transparent 32%, rgba(6,10,12,0.45) 58%, rgba(6,10,12,0.82));
+}
+.cs-box {
+  width: min(520px, 94vw); height: 100%; overflow-y: auto;
+  background: rgba(10, 14, 16, 0.9); border-left: 1px solid rgba(255,210,63,0.35);
+  padding: 18px 18px 22px;
+}
+.cs-title { font-size: 20px; font-weight: 800; letter-spacing: 2px; color: #ffd23f; }
+.cs-sub { font-size: 12px; color: #b9c4bd; margin: 4px 0 12px; }
+#cs-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.cs-item {
+  border: 2px solid rgba(255,255,255,0.12); border-radius: 10px; overflow: hidden;
+  background: #000; cursor: pointer; padding: 0; text-align: left;
+}
+.cs-item img { width: 100%; height: 128px; object-fit: cover; object-position: 50% 18%; display: block; }
+.cs-item span { display: block; font-size: 11.5px; font-weight: 700; color: #eef3ef; padding: 6px 8px; }
+.cs-item:hover { border-color: rgba(255,210,63,0.7); }
+.cs-item.selected { border-color: #ffd23f; box-shadow: 0 0 0 2px rgba(255,210,63,0.45); }
+#cs-status { font-size: 12px; color: #ffd23f; min-height: 16px; margin-top: 10px; }
+.cs-actions { display: flex; gap: 10px; margin-top: 10px; }
+.cs-actions button, #av-trocar {
+  background: rgba(255,210,63,0.92); color: #171204; border: 0; border-radius: 8px;
+  font-weight: 800; font-size: 13px; padding: 9px 16px; cursor: pointer;
+}
+.cs-actions #cs-cancel { background: rgba(255,255,255,0.14); color: #e8eee9; }
+#av-trocar { width: 100%; margin-top: 8px; font-size: 12px; padding: 7px 10px; }
+
 #loading {
   left: 50%; top: 50%; transform: translate(-50%, -50%);
   font-size: 15px; padding: 16px 22px;
