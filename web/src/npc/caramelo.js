@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 // Caramelo (GDD 4.3): companheiro canino placeholder. Segue o jogador a pé,
 // senta no banco do carona quando o jogador dirige, nunca sofre dano.
@@ -50,13 +52,104 @@ export function buildCarameloMesh() {
   return { group, tailPivot, legs, head };
 }
 
+// Rumos do rig do cachorro: procura cabeça/cauda nos ossos pra virar o modelo
+// pro -Z local do jogo (forward = (-sin, -cos) com rotation.y = heading).
+function dogForwardYaw(root) {
+  root.updateMatrixWorld(true);
+  let head = null, tail = null, spineMax = null, spineMaxN = -1;
+  const wp = (o) => { const v = new THREE.Vector3(); o.getWorldPosition(v); return v; };
+  root.traverse((o) => {
+    const n = o.name || '';
+    if (!head && /head|teeth|tongue/i.test(n)) head = o;
+    if (!tail && /tail/i.test(n)) tail = o;
+    const m = n.match(/spine\.(\d+)/i);
+    if (m && +m[1] > spineMaxN) { spineMaxN = +m[1]; spineMax = o; }
+  });
+  if (head && (tail || spineMax)) {
+    const f = wp(head).sub(wp(tail || spineMax));
+    f.y = 0;
+    if (f.lengthSq() > 0.0001) { f.normalize(); return Math.atan2(f.x, -f.z); }
+  }
+  return Math.PI / 2; // modelo comprido no X: assume frente em +X
+}
+
+function collectDogBones(root) {
+  const all = [];
+  root.traverse((o) => { if (o.isBone) all.push(o); });
+  const find = (re) => all.find((o) => re.test(o.name || '')) || null;
+  const side = (name, s) => new RegExp(`\\.${s}$`, 'i').test(name);
+  const seg = (name, kind) => {
+    const parts = kind === 'thigh' ? /thigh|upper/i : /shin|lower|calf/i;
+    return parts.test(name);
+  };
+  const legs = [], shins = [];
+  for (const s of ['L', 'R']) {
+    legs.push(all.find((o) => side(o.name, s) && seg(o.name, 'thigh') && /front|fore/i.test(o.name)) || null);
+    shins.push(all.find((o) => side(o.name, s) && seg(o.name, 'shin') && /front|fore/i.test(o.name)) || null);
+  }
+  for (const s of ['L', 'R']) {
+    // traseiras do rig: ORG-thigh.L / ORG-shin.L (sem "back" no nome)
+    legs.push(all.find((o) => side(o.name, s) && seg(o.name, 'thigh') && !/front|fore/i.test(o.name)) || null);
+    shins.push(all.find((o) => side(o.name, s) && seg(o.name, 'shin') && !/front|fore/i.test(o.name)) || null);
+  }
+  const tail = find(/tail/i);
+  const head = find(/head|teeth|tongue/i);
+  return { legs, shins, tail, head };
+}
+
 export class Caramelo {
   constructor(scene, deps) {
     this.scene = scene;
     this.deps = deps; // {terrainHeight, roadHeightAt, events}
-    this.mesh = buildCarameloMesh();
+    this.mesh = buildCarameloMesh(); // procedural até o GLB chegar (fallback)
     scene.add(this.mesh.group);
     this.state = { x: 0, z: 0, y: 0, heading: 0, mode: 'follow', walkPhase: 0, wagPhase: 0, speedNow: 0 };
+    this.loadGlbDog().catch(() => {});
+  }
+
+  // Cachorro do BlenderKit (German Shepherd riggado) no lugar do procedural:
+  // normaliza pra 0,62 m, vira pro rumo do jogo e anima pernas/cauda pelos ossos.
+  async loadGlbDog() {
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(draco);
+    const gltf = await loader.loadAsync('./assets/blendkit/caramelo-dog/caramelo-dog.glb');
+    const model = gltf.scene;
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      // toque caramelo: aquece levemente o pelo (branco vira creme, tan vira caramelo)
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) m?.color?.multiply(new THREE.Color(1.05, 0.95, 0.82));
+    });
+    const yaw = dogForwardYaw(model);
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const k = 0.62 / Math.max(size.y, 0.001);
+    model.position.set(-center.x, -box.min.y, -center.z);
+    model.rotation.y = yaw;
+    const holder = new THREE.Group();
+    holder.add(model);
+    holder.scale.setScalar(k);
+    const bones = collectDogBones(model);
+    const dummy = () => new THREE.Group();
+    const old = this.mesh;
+    this.scene.remove(old.group);
+    this.mesh = {
+      group: holder,
+      tailPivot: bones.tail || dummy(),
+      legs: bones.legs.map((b) => b || dummy()),
+      head: bones.head || dummy(),
+      bones,
+      isGlb: true,
+    };
+    const s = this.state;
+    holder.position.set(s.x, s.y, s.z);
+    holder.rotation.set(0, s.heading, 0);
+    this.scene.add(holder);
+    this.deps.events.emit('caramelo:glbLoaded', {});
   }
 
   setPose(x, z, heading) {
@@ -88,9 +181,9 @@ export class Caramelo {
       s.heading = Math.atan2(-fx, -fz);
       g.position.set(px, s.y, pz);
       g.rotation.set(0, s.heading, 0);
-      for (const leg of this.mesh.legs) leg.rotation.x = -1.1;
+      for (const leg of this.mesh.legs) leg.rotation.x = this.mesh.isGlb ? 0 : -1.1;
       s.wagPhase += dt * 6;
-      this.mesh.tailPivot.rotation.y = Math.sin(s.wagPhase) * 0.5;
+      this.mesh.tailPivot.rotation.y = Math.sin(s.wagPhase) * (this.mesh.isGlb ? 0.3 : 0.5);
       s.speedNow = 0;
       return;
     }
@@ -128,6 +221,13 @@ export class Caramelo {
         this.mesh.legs[3].rotation.x = swing;
         this.mesh.legs[1].rotation.x = -swing;
         this.mesh.legs[2].rotation.x = -swing;
+        if (this.mesh.bones?.shins?.some(Boolean)) {
+          // dobra a canela na fase de avanço de cada perna (diagonal FL/BR)
+          const phases = [0, Math.PI, Math.PI, 0];
+          this.mesh.bones.shins.forEach((shin, i) => {
+            if (shin) shin.rotation.x = Math.max(0, Math.sin(s.walkPhase + phases[i] + 0.8)) * 0.45;
+          });
+        }
       } else {
         s.speedNow = 0;
       }
@@ -136,7 +236,8 @@ export class Caramelo {
 
     s.y = this.deps.terrainHeight(s.x, s.z);
     g.position.set(s.x, s.y, s.z);
+    if (this.mesh.isGlb && s.speedNow > 0) g.position.y += Math.abs(Math.sin(s.walkPhase)) * 0.03;
     g.rotation.set(0, s.heading, 0);
-    this.mesh.tailPivot.rotation.y = Math.sin(s.wagPhase) * 0.5;
+    this.mesh.tailPivot.rotation.y = Math.sin(s.wagPhase) * (this.mesh.isGlb ? 0.3 : 0.5);
   }
 }

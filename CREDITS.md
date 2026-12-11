@@ -33,7 +33,8 @@ SOFTWARE.
 Props em `web/assets/blendkit/` — **Cafe Chair**, **Apt Cafe Table - Round**,
 **Street lamp**, **Vulcar Hachura** (carro), **Lowpoly tree**, **Park bench**,
 **Trash Bin**, **Bicycle rack with 4 slots**, **Pink city bicycle** (CC0),
-**Traffic Light** e **Stylized Street Food Cart**, da biblioteca
+**Traffic Light**, **Stylized Street Food Cart** e **German Shepard Dog
+(rigged, hair)** (o Caramelo, em `web/assets/blendkit/caramelo-dog/`), da biblioteca
 [BlenderKit](https://www.blendkit.com) (licença royalty-free dos assets,
 exceto a bicicleta CC0), baixados via API/sessão logada com
 `tools/blenderkit_fetch.py` e carregados com Draco em
