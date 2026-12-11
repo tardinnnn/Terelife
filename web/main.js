@@ -2063,6 +2063,36 @@ function drawMinimap(st) {
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
 let composer = null;
+let bloomPass = null;
+// Qualidade adaptativa do pós: 2=full (GTAO+bloom, DPR≤1.5), 1=sem bloom (DPR≤1.25),
+// 0=só grade de cor (DPR 1.0), -1=render direto (o modo ?sempos)
+let postLevel = 2;
+let adaptEvals = 0, goodStreak = 0;
+function applyPostLevel(level) {
+  postLevel = THREE.MathUtils.clamp(level, -1, 2);
+  const caps = { 2: 1.5, 1: 1.25, 0: 1.0, '-1': 1.5 };
+  const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel]);
+  renderer.setPixelRatio(cap);
+  if (composer) {
+    composer.setPixelRatio(cap);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
+  if (gtaoPass) gtaoPass.enabled = postLevel >= 1;
+  if (bloomPass) bloomPass.enabled = postLevel >= 2;
+  console.log(`[pos] nivel ${postLevel} (DPR<=${cap})`);
+  events.emit('pos:quality', { level: postLevel });
+}
+function adaptQuality(fps) {
+  if (!composer) return;
+  adaptEvals++;
+  if (adaptEvals <= 2) return; // aquece (loading/streaming inicial não conta)
+  if (fps < 28 && postLevel > -1) { applyPostLevel(postLevel - 1); goodStreak = 0; }
+  else if (fps < 45 && postLevel === 2) { applyPostLevel(1); goodStreak = 0; }
+  else if (fps >= 58) {
+    goodStreak++;
+    if (goodStreak >= 3 && postLevel < 2) { applyPostLevel(postLevel + 1); goodStreak = 0; }
+  } else goodStreak = 0;
+}
 let gtaoPass = null;
 let stats = null;
 let carState = null, car = null, cameraMode = 0;
@@ -2291,7 +2321,8 @@ async function init() {
     gtao.blendIntensity = 0.55;
     gtaoPass = gtao;
     composer.addPass(gtao);
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.10, 0.5, 0.95));
+    bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 2)), 0.10, 0.5, 0.95);
+    composer.addPass(bloomPass);
     // correção de cor: saturação leve + sombras úmidas esverdeadas (verde da serra)
     const grade = new ShaderPass({
       uniforms: { tDiffuse: { value: null } },
@@ -2313,6 +2344,7 @@ async function init() {
   } catch (e) {
     console.warn('[pos] pos-processamento indisponivel, render direto', e);
     composer = null;
+    postLevel = -1;
   }
 
   loadingEl.style.display = 'none';
@@ -2332,6 +2364,7 @@ async function init() {
     get photoMode() { return photoMode; },
     get selfieMode() { return selfieMode; },
     get footCamDist() { return footCamDist; },
+    get postLevel() { return postLevel; },
     get rocketboxRig() { return rocketboxRig; },
     get pedTemplates() { return pedTemplates; },
     get charSelectOpen() { return charSelectOpen; },
@@ -3229,17 +3262,20 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (carState && car) step(dt);
-  if (composer) composer.render();
+  if (composer && postLevel >= 0) composer.render();
   else renderer.render(scene, camera);
   if (stats) stats.update();
   fpsFrames++;
   const nowMs = performance.now();
-  if (nowMs - fpsTime >= 500 && statsEl) {
-    const fps = Math.round((fpsFrames * 1000) / Math.max(1, nowMs - fpsTime));
+  if (nowMs - fpsTime >= 1000) {
+    const fps = (fpsFrames * 1000) / Math.max(1, nowMs - fpsTime);
     fpsTime = nowMs;
-    const heap = performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '—';
-    statsEl.textContent = `${fps} FPS · ${loadedChunks.size} blocos · ${heap} · ${gameClock.timeString()}`;
     fpsFrames = 0;
+    if (statsEl) {
+      const heap = performance.memory ? `${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '—';
+      statsEl.textContent = `${Math.round(fps)} FPS · ${loadedChunks.size} blocos · ${heap} · ${gameClock.timeString()}`;
+    }
+    adaptQuality(fps);
   }
 }
 animate();
