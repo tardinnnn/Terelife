@@ -26,7 +26,7 @@ import {
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
 import { StorefrontManager } from './src/world/storefront.js';
-import { loadBlendkitProps } from './src/world/blendkitProps.js';
+import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh } from './src/world/blendkitProps.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
 // ---------------------------------------------------------------------------
@@ -1297,7 +1297,23 @@ function buildChunkProps(segs, group, cx, cz) {
     if (Math.abs(terrainHeight(p.x + 3, p.z) - y) > 2.5) continue;
     treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
   }
-  if (treeMats.length) {
+  const kit = getCityKit();
+  if (kit?.tree?.parts?.length && treeMats.length) {
+    // árvores do BlenderKit como fonte do instancing (geometria compartilhada)
+    for (const part of kit.tree.parts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, treeMats.length);
+      inst.userData.kitShared = true;
+      treeMats.forEach((it, i) => {
+        const m = new THREE.Matrix4().compose(
+          new THREE.Vector3(it.x, it.y - 0.05, it.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
+          new THREE.Vector3(it.s * 0.95, it.s * 0.95, it.s * 0.95));
+        inst.setMatrixAt(i, m);
+      });
+      inst.castShadow = true;
+      group.add(inst);
+    }
+  } else if (treeMats.length) {
     const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
     const canopyGeo = new THREE.IcosahedronGeometry(1.7, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.5, 0);
     const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }), treeMats.length);
@@ -1326,7 +1342,22 @@ function buildChunkProps(segs, group, cx, cz) {
       lampSpots.push({ x: seg.ax + (seg.bx - seg.ax) * t + px * off, z: seg.az + (seg.bz - seg.az) * t + pz * off, px, pz });
     }
   }
-  if (lampSpots.length) {
+  if (kit?.lamp?.parts?.length && lampSpots.length) {
+    for (const part of kit.lamp.parts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, lampSpots.length);
+      inst.userData.kitShared = true;
+      lampSpots.forEach((s, i) => {
+        const yaw = Math.atan2(-s.pz, s.px);
+        const m = new THREE.Matrix4().compose(
+          new THREE.Vector3(s.x, terrainHeight(s.x, s.z), s.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
+          new THREE.Vector3(1, 1, 1));
+        inst.setMatrixAt(i, m);
+      });
+      inst.castShadow = true;
+      group.add(inst);
+    }
+  } else if (lampSpots.length) {
     const poleGeo = new THREE.CylinderGeometry(0.07, 0.1, 5.6, 6); poleGeo.translate(0, 2.8, 0);
     const armGeo = new THREE.BoxGeometry(2.2, 0.09, 0.09); armGeo.translate(1.05, 5.5, 0);
     const headGeo = new THREE.BoxGeometry(0.6, 0.13, 0.26); headGeo.translate(2.05, 5.42, 0);
@@ -1356,7 +1387,25 @@ function buildChunkProps(segs, group, cx, cz) {
     const flip = rnd() > 0.5 ? 1 : -1;
     parked.push({ x: p.x, z: p.z, yaw: yawOf(p.dirX * flip, p.dirZ * flip), color: PARK_COLORS[Math.floor(rnd() * PARK_COLORS.length)] });
   }
-  if (parked.length) {
+  if (kit?.car?.parts?.length && parked.length) {
+    // estacionados do BlenderKit (instanced por parte da malha, tom variado por instância)
+    const tints = parked.map(() => 0.78 + rnd() * 0.34);
+    for (const part of kit.car.parts) {
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, parked.length);
+      inst.userData.kitShared = true;
+      parked.forEach((it, i) => {
+        const m = new THREE.Matrix4().compose(
+          new THREE.Vector3(it.x, roadHeightAt(it.x, it.z) + 0.02, it.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
+          new THREE.Vector3(1, 1, 1));
+        inst.setMatrixAt(i, m);
+        inst.setColorAt(i, new THREE.Color().setScalar(tints[i]));
+      });
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.castShadow = true;
+      group.add(inst);
+    }
+  } else if (parked.length) {
     const bodyGeo = new THREE.BoxGeometry(1.78, 0.58, 4.3); bodyGeo.translate(0, 0.58, 0);
     const cabinGeo = new THREE.BoxGeometry(1.6, 0.52, 2.1); cabinGeo.translate(0, 1.08, 0.18);
     const wheelGeos = [];
@@ -1598,6 +1647,7 @@ function unloadChunk(key) {
   }
   removeSegsFromGrid(ch.segs);
   ch.group.traverse((o) => {
+    if (o.userData.kitShared) { if (o.isInstancedMesh) o.dispose(); return; } // geometria do BlenderKit é compartilhada entre blocos
     if (o.geometry) o.geometry.dispose();
     if (o.isInstancedMesh) o.dispose();
     if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
@@ -2085,6 +2135,10 @@ async function init() {
     applyGrass(coreGroundMat, 170);
   }
 
+  // kit urbano BlenderKit (carro/árvore/poste...) — antes dos blocos iniciais
+  // pros props instanciados já nascerem do GLB (fallback procedural sem ele)
+  await loadCityKit().catch(() => null);
+
   // streaming: carrega o raio inicial de blocos ao redor do spawn (Mirante)
   {
     const sw = toWorld(SPAWN.lon, SPAWN.lat);
@@ -2118,6 +2172,7 @@ async function init() {
     getGraph: () => getRoadGraph(),
     roadHeightAt,
     pointOnRoadNear: (x, z, minR, maxR) => pointOnRoadNear(x, z, minR, maxR),
+    makeCarMesh: () => makeCityKitCarMesh(),
   });
   pedManager = new PedestrianManager(scene, {
     terrainHeight,
@@ -2260,7 +2315,7 @@ async function init() {
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] streaming: ${loadedChunks.size} blocos carregados`);
   window.__terelife = {
-    events, gameState, SAVE, gameClock, persistSave,
+    events, gameState, SAVE, gameClock, persistSave, scene,
     get controlMode() { return controlMode; },
     get playerState() { return playerState; },
     get physics() { return physics; },
@@ -2277,7 +2332,7 @@ async function init() {
     get rocketboxRig() { return rocketboxRig; },
     get pedTemplates() { return pedTemplates; },
     get charSelectOpen() { return charSelectOpen; },
-    camera, rebuildAvatar, toggleAvatarPanel, togglePhotoMode,
+    camera, rebuildAvatar, toggleAvatarPanel, togglePhotoMode, makeCityKitCarMesh, getCityKit,
     openCharSelect, closeCharSelect, loadRocketboxForPlayer,
   };
 }

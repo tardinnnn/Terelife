@@ -1,19 +1,166 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'; // GLBs do BlenderKit vêm com Draco
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-// Props do BlenderKit (glTF) baixados por tools/blenderkit_fetch.py (requer
-// API key gratuita da conta BlenderKit). Manifesto em
-// web/assets/blendkit/manifest.json: [{id, slot, file, name, license, sourceUrl}]
-// Sem manifest, não faz nada. Posições são slots relativos à âncora do spawn
-// do Mirante (forward do carro), com altura-alvo por tipo de prop.
-const SLOTS = [
-  { slot: 'streetLamp', dx: -5.5, dz: 2.5, ry: 0, targetH: 3.4 },
-  { slot: 'streetLamp', dx: 5.5, dz: 7.5, ry: 0, targetH: 3.4 },
-  { slot: 'cafeTable', dx: 3.4, dz: 1.2, ry: 0.4, targetH: 0.75 },
-  { slot: 'cafeChair', dx: 2.4, dz: 0.6, ry: 2.6, targetH: 0.82 },
-  { slot: 'cafeChair', dx: 4.4, dz: 1.9, ry: -0.8, targetH: 0.82 },
-];
+// Props do BlenderKit (glTF) baixados por tools/blenderkit_fetch.py / sessão logada.
+// Duas frentes:
+//  1) loadBlendkitProps: props estáticos do Mirante (manifesto manifest.json + slots da citykit)
+//  2) loadCityKit/getCityKit: geometrias do kit urbano (carro, árvore, poste) "assadas"
+//     pra virar fonte de InstancedMesh nos blocos e mesh do tráfego — mesma cara em todo o mapa.
+
+// Cor média da textura do material ( pros carros fundidos por vértice );
+// sem textura carregada, usa a cor difusa do material.
+function averageMaterialColor(material) {
+  const fallback = material?.color ? material.color.clone() : new THREE.Color(0xffffff);
+  try {
+    const img = material?.map?.image;
+    if (!img || !(img.width > 0)) return fallback;
+    const c = document.createElement('canvas');
+    c.width = c.height = 8;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 8, 8);
+    const data = ctx.getImageData(0, 0, 8, 8).data;
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+    return new THREE.Color().setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace);
+  } catch {
+    return fallback;
+  }
+}
+
+function makeLoader() {
+  const draco = new DRACOLoader();
+  draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
+  const loader = new GLTFLoader();
+  loader.setDRACOLoader(draco);
+  return loader;
+}
+
+// Assa as malhas de um GLB num conjunto de partes {geometry, material} com origem
+// na base/centro, escala uniforme pro alvo (altura ou comprimento) e — no modo
+// comprimento — comprimento alinhado no eixo Z (convenção dos carros do jogo).
+function bakeParts(scene, target, byLength = false) {
+  const root = scene.clone(true);
+  root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const dim = byLength ? Math.max(size.x, size.z) : size.y;
+  const k = target / Math.max(dim, 0.001);
+  const rotY = byLength && size.x > size.z ? Math.PI / 2 : 0;
+  const parts = [];
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);
+    geo.translate(-center.x, -box.min.y, -center.z);
+    if (rotY) geo.rotateY(rotY);
+    geo.scale(k, k, k);
+    geo.computeBoundingBox();
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    parts.push({ geometry: geo, material: mat });
+  });
+  // Carro (byLength): 51 materiais distintos (um por peça) — fundir por material
+  // não reduz nada. Fundimos tudo numa malha só com cor de vértice = cor média
+  // da textura de cada peça: 1 draw call por instância, forma preservada.
+  if (byLength) {
+    const geos = [];
+    for (const part of parts) {
+      let geo = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry;
+      for (const attr of Object.keys(geo.attributes)) {
+        if (!['position', 'normal', 'uv'].includes(attr)) delete geo.attributes[attr];
+      }
+      if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      const col = averageMaterialColor(part.material);
+      const carr = new Float32Array(geo.attributes.position.count * 3);
+      for (let i = 0; i < geo.attributes.position.count; i++) {
+        carr[i * 3] = col.r; carr[i * 3 + 1] = col.g; carr[i * 3 + 2] = col.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(carr, 3));
+      geos.push(geo);
+    }
+    const mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+    if (mergedGeo) {
+      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 });
+      return { parts: [{ geometry: mergedGeo, material: mat }], rawScene: scene, heightM: size.y * k, lengthM: target };
+    }
+  }
+  // Demais peças: funde por material (árvore do kit tem 72 meshes de 2 malhas).
+  const byMat = new Map();
+  for (const part of parts) {
+    if (!byMat.has(part.material)) byMat.set(part.material, []);
+    byMat.get(part.material).push(part.geometry);
+  }
+  const merged = [];
+  for (const [material, geos] of byMat) {
+    const norm = geos.map((g) => {
+      let geo = g.index ? g.toNonIndexed() : g;
+      for (const attr of Object.keys(geo.attributes)) {
+        if (!['position', 'normal', 'uv'].includes(attr)) delete geo.attributes[attr];
+      }
+      if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      if (!geo.attributes.normal) geo.computeVertexNormals();
+      return geo;
+    });
+    const mergedGeo = norm.length > 1 ? mergeGeometries(norm, false) : norm[0];
+    if (mergedGeo) merged.push({ geometry: mergedGeo, material });
+  }
+  return { parts: merged.length ? merged : parts, rawScene: scene, heightM: byLength ? size.y * k : target, lengthM: byLength ? target : Math.max(size.x, size.z) * k };
+}
+
+let cityKit = null;
+let cityKitPromise = null;
+
+export function getCityKit() {
+  return cityKit;
+}
+
+export async function loadCityKit() {
+  if (cityKit) return cityKit;
+  if (!cityKitPromise) {
+    cityKitPromise = (async () => {
+      try {
+        const res = await fetch('./assets/blendkit/citykit.json');
+        if (!res.ok) return null;
+        const manifest = await res.json();
+        const loader = makeLoader();
+        const kit = {};
+        await Promise.all(Object.entries(manifest).map(async ([key, entry]) => {
+          try {
+            const gltf = await loader.loadAsync(`./assets/blendkit/${entry.file}`);
+            const byLength = key === 'car';
+            const target = entry.targetLen || entry.targetH || 1;
+            kit[key] = bakeParts(gltf.scene, target, byLength);
+          } catch {
+            // peça faltando: o jogo cai pro procedural dela
+          }
+        }));
+        cityKit = kit;
+        return kit;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return cityKitPromise;
+}
+
+// Carro do tráfego a partir das partes assadas do GLB (sem rodas giratórias:
+// as rodas vêm na malha). wheels=[] — o TrafficManager tolera lista vazia.
+export function makeCityKitCarMesh() {
+  const car = cityKit?.car;
+  if (!car || !car.parts.length) return null;
+  const group = new THREE.Group();
+  for (const part of car.parts) {
+    const m = new THREE.Mesh(part.geometry, part.material);
+    m.castShadow = true;
+    group.add(m);
+  }
+  return { group, wheels: [] };
+}
 
 function normalizedClone(src, targetH) {
   const obj = src.clone(true);
@@ -24,48 +171,79 @@ function normalizedClone(src, targetH) {
   return { obj, box };
 }
 
+// Props estáticos do Mirante (cadeiras/mesa/postes da 1ª leva, manifest.json)
+const SLOTS = [
+  { slot: 'streetLamp', dx: -5.5, dz: 2.5, ry: 0, targetH: 3.4 },
+  { slot: 'streetLamp', dx: 5.5, dz: 7.5, ry: 0, targetH: 3.4 },
+  { slot: 'cafeTable', dx: 3.4, dz: 1.2, ry: 0.4, targetH: 0.75 },
+  { slot: 'cafeChair', dx: 2.4, dz: 0.6, ry: 2.6, targetH: 0.82 },
+  { slot: 'cafeChair', dx: 4.4, dz: 1.9, ry: -0.8, targetH: 0.82 },
+];
+
+// Detalhes de cidade da citykit no entorno do Mirante (banco, lixeira, ciclovia, carrinho)
+const CITY_SLOTS = [
+  { key: 'bench', dx: -3.2, dz: 4.2, ry: 0.5, targetH: 0.85 },
+  { key: 'bin', dx: -2.4, dz: 3.4, ry: 0, targetH: 0.7 },
+  { key: 'bikeRack', dx: -4.6, dz: 0.8, ry: 0.15, targetH: 0.8 },
+  { key: 'bicycle', dx: -4.6, dz: 1.15, ry: 0.15, targetH: 1.05 },
+  { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
+  { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
+];
+
 // anchor: {x, z, heading (carro: fx=sin, fz=-cos), heightAt(x,z)}
 export async function loadBlendkitProps(scene, anchor) {
-  let manifest = null;
-  try {
-    const res = await fetch('./assets/blendkit/manifest.json');
-    if (!res.ok) return 0;
-    manifest = await res.json();
-  } catch {
-    return 0;
-  }
-  const entries = Array.isArray(manifest) ? manifest : manifest.props || [];
-  const bySlot = new Map();
-  for (const e of entries) if (e && e.slot && e.file) bySlot.set(e.slot, e);
-  if (!bySlot.size) return 0;
-
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');
-  const loader = new GLTFLoader();
-  loader.setDRACOLoader(draco);
   const fx = Math.sin(anchor.heading), fz = -Math.cos(anchor.heading);
   const rx = -fz, rz = fx;
-  const cache = new Map();
   let placed = 0;
-  for (const s of SLOTS) {
-    const entry = bySlot.get(s.slot);
-    if (!entry) continue;
-    try {
-      if (!cache.has(entry.file)) {
-        cache.set(entry.file, await loader.loadAsync(`./assets/blendkit/${entry.file}`));
+
+  const placeClone = (srcScene, s) => {
+    const { obj, box } = normalizedClone(srcScene, s.targetH);
+    const size = box.getSize(new THREE.Vector3());
+    const k = size.y > 0.001 ? s.targetH / size.y : 1;
+    const px = anchor.x + rx * s.dx + fx * s.dz;
+    const pz = anchor.z + rz * s.dx + fz * s.dz;
+    obj.position.set(px, anchor.heightAt(px, pz) - box.min.y * k, pz);
+    obj.rotation.y = Math.atan2(fx, fz) + Math.PI + s.ry;
+    scene.add(obj);
+    placed++;
+  };
+
+  // 1ª leva (manifest.json: cadeiras/mesa/postes)
+  try {
+    const res = await fetch('./assets/blendkit/manifest.json');
+    if (res.ok) {
+      const manifest = await res.json();
+      const entries = Array.isArray(manifest) ? manifest : manifest.props || [];
+      const bySlot = new Map();
+      for (const e of entries) if (e && e.slot && e.file) bySlot.set(e.slot, e);
+      const loader = makeLoader();
+      const cache = new Map();
+      for (const s of SLOTS) {
+        const entry = bySlot.get(s.slot);
+        if (!entry) continue;
+        try {
+          if (!cache.has(entry.file)) cache.set(entry.file, await loader.loadAsync(`./assets/blendkit/${entry.file}`));
+          placeClone(cache.get(entry.file).scene, s);
+        } catch {
+          // prop falhou: segue sem ela
+        }
       }
-      const gltf = cache.get(entry.file);
-      const { obj, box } = normalizedClone(gltf.scene, s.targetH);
-      const px = anchor.x + rx * s.dx + fx * s.dz;
-      const pz = anchor.z + rz * s.dx + fz * s.dz;
-      const size = box.getSize(new THREE.Vector3());
-      const k = size.y > 0.001 ? s.targetH / size.y : 1;
-      obj.position.set(px, anchor.heightAt(px, pz) - box.min.y * k, pz);
-      obj.rotation.y = Math.atan2(fx, fz) + Math.PI + s.ry;
-      scene.add(obj);
-      placed++;
-    } catch {
-      // prop falhou: segue sem ela
+    }
+  } catch {
+    // sem manifesto: segue pros slots da citykit
+  }
+
+  // citykit (banco, lixeira, ciclovia, semáforo, carrinho)
+  const kit = await loadCityKit();
+  if (kit) {
+    for (const s of CITY_SLOTS) {
+      const part = kit[s.key];
+      if (!part?.rawScene) continue;
+      try {
+        placeClone(part.rawScene, s);
+      } catch {
+        // segue sem ela
+      }
     }
   }
   return placed;

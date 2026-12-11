@@ -31,7 +31,7 @@ export class TrafficManager {
     if (!goal) return;
     const path = shortestPath(graph, start.key, goal.key);
     if (!path || !path.length) return;
-    const mesh = buildCarMesh(CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)]);
+    const mesh = this.deps.makeCarMesh?.() || buildCarMesh(CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)]);
     const sx = pt.laneX ?? pt.x, sz = pt.laneZ ?? pt.z;
     mesh.group.position.set(sx, this.deps.roadHeightAt(sx, sz), sz);
     this.scene.add(mesh.group);
