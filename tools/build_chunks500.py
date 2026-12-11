@@ -176,7 +176,7 @@ def main():
         path = OUT / f"c{cx}_{cz}.bin"
         path.write_bytes(gzip.compress(payload, compresslevel=6))
         total += path.stat().st_size
-        manifest.append({"cx": cx, "cz": cz, **header["counts"]})
+        manifest.append([cx, cz])
     (OUT / "manifest.json").write_text(json.dumps({"cell": CELL, "format": 1, "chunks": manifest}), encoding="utf-8")
     print(f"[chunks500] {len(manifest)} blocos, {total/1e6:.1f} MB gzip total")
     return 0

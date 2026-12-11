@@ -202,7 +202,7 @@ function heightAt(x, z) {
   const R = MIRANTE_RECT;
   const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
   const distM = Math.hypot(along, across);
-  const w = sstep(0, 300, inside) * 0.85 * Math.exp(-((distM / 450) ** 2));
+  const w = sstep(0, 600, inside) * 0.5 * Math.exp(-((distM / 300) ** 2));
   return lerp(dem, auth, w);
 }
 // Perfil longitudinal suavizado de uma via: estrada real não acompanha cada ondulação do DEM
@@ -540,8 +540,8 @@ const sun = new THREE.DirectionalLight(0xfff1d6, 2.7);
 sun.position.set(800, 1200, -500);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -280; sun.shadow.camera.right = 280;
-sun.shadow.camera.top = 280; sun.shadow.camera.bottom = -280;
+sun.shadow.camera.left = -160; sun.shadow.camera.right = 160;
+sun.shadow.camera.top = 160; sun.shadow.camera.bottom = -160;
 sun.shadow.camera.far = 3500;
 sun.shadow.bias = -0.0004;
 scene.add(sun); scene.add(sun.target);
@@ -1105,7 +1105,7 @@ function buildCar() {
 function buildFarTerrain() {
   if (!DEMFAR) return;
   const center = toWorld(-43.0, -22.60);
-  const W = 84000, H = 69000, SX = 200, SZ = 165;
+  const W = 84000, H = 69000, SX = 400, SZ = 330;
   const geo = new THREE.PlaneGeometry(W, H, SX, SZ);
   geo.rotateX(-Math.PI / 2);
   const pa = geo.attributes.position;
@@ -1183,7 +1183,7 @@ function buildMiranteApron() {
 }
 
 // --- Streaming por blocos de 500 m (tools/build_chunks500.py; CHUNK_CELL na seção DEM)
-const LOAD_RADIUS = 6, UNLOAD_RADIUS = 7;
+const FULL_RADIUS = 3, LOAD_RADIUS = 5, UNLOAD_RADIUS = 6;
 let chunkManifest = null;
 const chunkIndex = new Map();
 const loadedChunks = new Map();
@@ -1433,9 +1433,14 @@ async function fetchChunkData(cx, cz) {
   return decodeBlockBytes(payload);
 }
 
-async function loadChunk(cx, cz) {
+async function loadChunk(cx, cz, mode = 'full') {
   const key = chunkKey(cx, cz);
-  if (loadedChunks.has(key) || pendingChunks.has(key) || !chunkIndex.has(key)) return;
+  if (!chunkIndex.has(key) || pendingChunks.has(key)) return;
+  const existing = loadedChunks.get(key);
+  if (existing) {
+    if (existing.mode === mode || existing.mode === 'full') return;
+    unloadChunk(key); // simple -> full: recarrega completo
+  }
   pendingChunks.add(key);
   try {
     const data = await fetchChunkData(cx, cz);
@@ -1477,12 +1482,14 @@ async function loadChunk(cx, cz) {
 
     const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
     const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
+    if (mode === 'full') {
     const sidewalks = new THREE.Mesh(
       buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true),
       new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
     );
     sidewalks.receiveShadow = true;
     group.add(sidewalks);
+    }
     const asphalt = (pred, tex, tint, pbrSet) => {
       const m = new THREE.Mesh(
         buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
@@ -1503,7 +1510,7 @@ async function loadChunk(cx, cz) {
         waterFeats.push({ geometry: { type: 'LineString', coordinates: [[s[0], s[1]], [s[2], s[3]]] }, properties: {} });
       }
     }
-    if (waterFeats.length) {
+    if (mode === 'full' && waterFeats.length) {
       group.add(new THREE.Mesh(
         buildRibbons(waterFeats, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
         new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
@@ -1516,7 +1523,7 @@ async function loadChunk(cx, cz) {
     }));
     const pc = playerChunk();
     const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
-    if (distCheb <= 2) {
+    if (distCheb <= 2 && mode === 'full') {
       for (const m of buildBuildings(bFeats)) group.add(m);
     } else {
       buildSimpleBuildings(bFeats, group);
@@ -1526,11 +1533,11 @@ async function loadChunk(cx, cz) {
       geometry: { type: 'Point', coordinates: [a[0], a[1]] },
       properties: { name: a[2], category: a[3], sources: String(a[4]).split('+'), osm_id: a[5] || null, overture_id: a[6] || null, building_osm_id: a[7] || null },
     }));
-    const points = buildPlacesMarkers(pFeats, group);
-    buildChunkProps(segs, group, cx, cz);
+    const points = mode === 'full' ? buildPlacesMarkers(pFeats, group) : null;
+    if (mode === 'full') buildChunkProps(segs, group, cx, cz);
 
     scene.add(group);
-    loadedChunks.set(key, { group, points, segs, named, roadFeatures });
+    loadedChunks.set(key, { group, points, segs, named, roadFeatures, mode });
     rebuildNamedAndMinimap();
     console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
   } catch (e) {
@@ -1559,7 +1566,8 @@ function updateChunks() {
   const pc = playerChunk();
   for (let dz = -LOAD_RADIUS; dz <= LOAD_RADIUS; dz++) {
     for (let dx = -LOAD_RADIUS; dx <= LOAD_RADIUS; dx++) {
-      loadChunk(pc.cx + dx, pc.cz + dz);
+      const dist = Math.max(Math.abs(dx), Math.abs(dz));
+      loadChunk(pc.cx + dx, pc.cz + dz, dist <= FULL_RADIUS ? 'full' : 'simple');
     }
   }
   for (const key of [...loadedChunks.keys()]) {
@@ -1905,6 +1913,7 @@ function nearestStreetLabel(x, z) {
 }
 
 // --- Minimapa ---------------------------------------------------------------
+let minimapImg = null;
 const minimapCanvas = document.getElementById('minimap');
 const mmCtx = minimapCanvas.getContext('2d');
 let minimapBase = null;
@@ -1923,10 +1932,26 @@ function renderMinimapBase() {
   c.stroke();
 }
 function drawMinimap(st) {
-  if (!minimapBase) return;
   const scale = 220 / (WORLD_HALF * 2);
   mmCtx.clearRect(0, 0, 220, 220);
-  mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
+  if (minimapImg) {
+    // recorte do PNG do município centrado no jogador (±WORLD_HALF metros)
+    const BB = { w: -43.40, e: -42.60, n: -22.30, s: -22.90 };
+    const lonW = ORIGIN.lon + (st.x - WORLD_HALF) / METERS_PER_DEG_LON;
+    const lonE = ORIGIN.lon + (st.x + WORLD_HALF) / METERS_PER_DEG_LON;
+    const latN = ORIGIN.lat + WORLD_HALF / METERS_PER_DEG_LAT;
+    const latS = ORIGIN.lat - WORLD_HALF / METERS_PER_DEG_LAT;
+    const iw = minimapImg.width, ih = minimapImg.height;
+    const sx = ((lonW - BB.w) / (BB.e - BB.w)) * iw;
+    const sw = ((lonE - lonW) / (BB.e - BB.w)) * iw;
+    const sy = ((BB.n - latN) / (BB.n - BB.s)) * ih;
+    const sh = ((latN - latS) / (BB.n - BB.s)) * ih;
+    mmCtx.drawImage(minimapImg, sx, sy, sw, sh, 0, 0, 220, 220);
+  } else if (minimapBase) {
+    mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
+  } else {
+    return;
+  }
   const px = (st.x + WORLD_HALF) * scale, pz = (st.z + WORLD_HALF) * scale;
   const fx = Math.sin(st.heading), fz = -Math.cos(st.heading);
   mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
@@ -1940,13 +1965,17 @@ function drawMinimap(st) {
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
 let composer = null;
+let gtaoPass = null;
 let stats = null;
 let carState = null, car = null, cameraMode = 0;
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
 async function init() {
   chunkManifest = await fetch('./chunks500/manifest.json').then((r) => r.json()).catch(() => null);
-  if (chunkManifest) for (const c of chunkManifest.chunks) chunkIndex.set(chunkKey(c.cx, c.cz), c);
+  if (chunkManifest) for (const c of chunkManifest.chunks) {
+    const cx = Array.isArray(c) ? c[0] : c.cx, cz = Array.isArray(c) ? c[1] : c.cz;
+    chunkIndex.set(chunkKey(cx, cz), c);
+  }
   const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
   await loadDEM();
   await loadDemFar();
@@ -1978,12 +2007,18 @@ async function init() {
     for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
     computeMiranteFrame(spawnFeats);
   }
+  minimapImg = await new Promise((res) => {
+    const im = new Image();
+    im.onload = () => res(im);
+    im.onerror = () => res(null);
+    im.src = './data/minimap.png';
+  });
   registerPlaceClick();
 
   buildLocalityLabels(localitiesJson.features || []);
 
   buildFarTerrain();
-  buildMiranteTerrain();
+  // (patch manual do mirante removido: o DEM real + blend do terraço no heightAt dão conta, sem emenda visível)
   buildMiranteApron();
   buildMiranteForest();
   buildMiranteStructures();
@@ -2012,8 +2047,9 @@ async function init() {
   if (!new URLSearchParams(location.search).has('sempos')) try {
     composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    const gtao = new GTAOPass(scene, camera, { width: window.innerWidth, height: window.innerHeight });
+    const gtao = new GTAOPass(scene, camera, { width: Math.floor(window.innerWidth / 2), height: Math.floor(window.innerHeight / 2) });
     gtao.blendIntensity = 0.55;
+    gtaoPass = gtao;
     composer.addPass(gtao);
     composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.10, 0.5, 0.95));
     // correção de cor: saturação leve + sombras úmidas esverdeadas (verde da serra)
@@ -2071,6 +2107,7 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (composer) composer.setSize(window.innerWidth, window.innerHeight);
+  if (gtaoPass) gtaoPass.setSize(Math.floor(window.innerWidth / 2), Math.floor(window.innerHeight / 2));
 });
 
 // --- Loop principal ---------------------------------------------------------
