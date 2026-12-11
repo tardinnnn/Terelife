@@ -1102,38 +1102,11 @@ const PLACE_COLORS = {
   'Hotel': 0x06d6a0, 'Posto': 0x118ab2, 'Loja': 0xff8fab, 'Turismo': 0xffd166,
   'Lazer': 0x70d68f, 'Oficina': 0xadb5bd, 'Escritório': 0xa2d2ff, 'Serviço': 0xe0e0e0,
 };
-function buildPlacesMarkers(features, parent = scene) {
+function buildPlacesMarkers(features) {
+  // Sem sprites no mundo (eram os círculos coloridos flutuando sem explicação):
+  // os dados ficam pro clique via prédio, E por proximidade e o farejar do Caramelo.
   if (!features.length) return null;
-  const positions = new Float32Array(features.length * 3);
-  const colors = new Float32Array(features.length * 3);
-  const col = new THREE.Color();
-  features.forEach((f, i) => {
-    const [lon, lat] = f.geometry.coordinates;
-    const w = toWorld(lon, lat);
-    positions[i * 3] = w.x;
-    positions[i * 3 + 1] = terrainHeight(w.x, w.z) + 2.2;
-    positions[i * 3 + 2] = w.z;
-    col.setHex(PLACE_COLORS[f.properties.category] || 0xe0e0e0);
-    colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
-  });
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const dotCanvas = document.createElement('canvas');
-  dotCanvas.width = dotCanvas.height = 64;
-  const dctx = dotCanvas.getContext('2d');
-  dctx.fillStyle = '#ffffff';
-  dctx.beginPath(); dctx.arc(32, 32, 26, 0, 7); dctx.fill();
-  dctx.strokeStyle = 'rgba(10,10,20,0.9)';
-  dctx.lineWidth = 7;
-  dctx.beginPath(); dctx.arc(32, 32, 24, 0, 7); dctx.stroke();
-  const dotTex = new THREE.CanvasTexture(dotCanvas);
-  const points = new THREE.Points(geo, new THREE.PointsMaterial({
-    size: 0.55, map: dotTex, alphaTest: 0.4, vertexColors: true, sizeAttenuation: true,
-  }));
-  points.userData.features = features;
-  parent.add(points);
-  return points;
+  return { userData: { features } };
 }
 
 function buildCar() {
@@ -1800,7 +1773,7 @@ function updateChunks() {
 
 function registerPlaceClick() {
   const raycaster = new THREE.Raycaster();
-  raycaster.params.Points.threshold = 5;
+  // clique mira no prédio (sem sprites de marcador no mundo)
   let downX = 0, downY = 0;
   canvas.addEventListener('pointerdown', (e) => { downX = e.clientX; downY = e.clientY; });
   canvas.addEventListener('pointerup', (e) => {
@@ -1812,12 +1785,25 @@ function registerPlaceClick() {
     );
     raycaster.setFromCamera(ndc, camera);
     const objs = [];
-    for (const ch of loadedChunks.values()) if (ch.points) objs.push(ch.points);
-    const hits = raycaster.intersectObjects(objs, false);
+    for (const [key, ch] of loadedChunks) {
+      if (!ch.group) continue;
+      const [ccx0, ccz0] = key.split(',').map(Number);
+      if (Math.hypot(ccx0 * CHUNK_CELL + 250 - playerState.x, ccz0 * CHUNK_CELL + 250 - playerState.z) < 400) objs.push(ch.group);
+    }
+    const hits = raycaster.intersectObjects(objs, true);
     const popup = document.getElementById('place-popup');
     let shown = false;
-    if (hits.length && hits[0].index !== undefined && hits[0].object.userData.features) {
-      const f = hits[0].object.userData.features[hits[0].index];
+    if (hits.length) {
+      const hp = hits[0].point;
+      let best = null, bestD = 30;
+      for (const ch of loadedChunks.values()) {
+        for (const f of (ch.points?.userData.features || [])) {
+          const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+          const d = Math.hypot(w.x - hp.x, w.z - hp.z);
+          if (d < bestD) { bestD = d; best = f; }
+        }
+      }
+      const f = best;
       if (f) {
         popup.querySelector('.pp-name').textContent = fictionalBrandName(f.properties.name);
         popup.querySelector('.pp-cat').textContent = `${f.properties.category} • ${f.properties.sources.join(' + ')}`;
@@ -2129,6 +2115,16 @@ function findSpawn() {
   return { x, z, heading: Math.atan2(MIRANTE.vx, -MIRANTE.vz) };
 }
 
+// Bairro/lugar on_list mais perto (fallback do HUD quando não há rua nomeada a <=40 m)
+function nearestLocalityLabel(x, z) {
+  let best = null, bestD = 900;
+  for (const p of localityPoints) {
+    const d = Math.hypot(p.x - x, p.z - z);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  return best ? best.name : null;
+}
+
 function nearestStreetLabel(x, z) {
   let bestDist = Infinity, bestLabel = null;
   for (const s of namedSegments) {
@@ -2186,6 +2182,16 @@ function drawMinimap(st) {
   const fx = Math.sin(st.heading), fz = -Math.cos(st.heading);
   mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
   mmCtx.beginPath(); mmCtx.moveTo(px, pz); mmCtx.lineTo(px + fx * 12, pz + fz * 12); mmCtx.stroke();
+  const mTarget = missionTargetPos();
+  if (mTarget) {
+    const mx = (mTarget.x + WORLD_HALF) * scale, mz = (mTarget.z + WORLD_HALF) * scale;
+    if (mx >= -10 && mx <= 230 && mz >= -10 && mz <= 230) {
+      mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
+      mmCtx.beginPath(); mmCtx.arc(mx, mz, 7, 0, Math.PI * 2); mmCtx.stroke();
+      mmCtx.fillStyle = '#ffd23f';
+      mmCtx.beginPath(); mmCtx.arc(mx, mz, 2.5, 0, Math.PI * 2); mmCtx.fill();
+    }
+  }
   mmCtx.fillStyle = '#ffd23f';
   mmCtx.beginPath(); mmCtx.arc(px, pz, 4, 0, Math.PI * 2); mmCtx.fill();
   mmCtx.fillStyle = 'rgba(255,255,255,0.85)'; mmCtx.font = 'bold 13px sans-serif';
@@ -2255,6 +2261,7 @@ let pedTemplates = []; // modelos Rocketbox prontos pra clonar nos pedestres
 let charSelectOpen = false, charPreviewId = null, charLoadToken = 0, previewYaw = 0;
 let previewX = 0, previewY = 0, previewZ = 0; // palco da prévia (longe do carro do spawn)
 let localityFeatures = [];
+let localityPoints = []; // {name, x, z} dos lugares on_list (fallback do HUD)
 let roadGraph = null, roadGraphDirty = true, roadGraphBuiltAt = 0;
 function getRoadGraph() {
   // throttle: dirigir streama bloco toda hora — rebuild completo a cada vez
@@ -2314,6 +2321,12 @@ async function init() {
   }
   const localitiesJson = await fetch('./data/localities_core.geojson').then((r) => r.json()).catch(() => ({ features: [] }));
   localityFeatures = localitiesJson.features || [];
+  localityPoints = localityFeatures
+    .filter((f) => f.properties.on_list)
+    .map((f) => {
+      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      return { name: f.properties.list_name || f.properties.name, x: w.x, z: w.z };
+    });
   await loadDEM();
   await loadDemFar();
   try {
@@ -2478,6 +2491,8 @@ async function init() {
   initAvatarPanel();
   initCharSelect();
   initDiagPanel();
+  document.getElementById('mn-confirm')?.addEventListener('click', confirmName);
+  document.getElementById('mn-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmName(); });
   // clipes/templates de pedestres adiados: parse de FBX pesado fora do boot
   setTimeout(() => {
     loadRocketboxClips().catch(() => {});
@@ -2492,6 +2507,9 @@ async function init() {
     .then((ok) => { if (!ok) tryUpgradeAvatar(); })
     .catch(() => tryUpgradeAvatar());
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
+  mission = { stage: SAVE.missionProgress.m01?.stage ?? 0, t: 0, left: 20, loseT: 0, target: null };
+  if (mission.stage < 4) missionSetStage(mission.stage);
+  else if (!SAVE.missionProgress.m01?.done) openNamePanel();
   loadingEl.style.display = 'none'; // mundo pronto — resto do init é opcional e roda atrás
   const spawnParam = new URLSearchParams(location.search).get('spawn');
   if (spawnParam) teleportToLocality(spawnParam);
@@ -2674,6 +2692,7 @@ const streetEl = document.getElementById('street-name');
 const speedEl = document.getElementById('speed-value');
 const speedPanelEl = document.getElementById('hud-speed');
 const interactPromptEl = document.getElementById('interact-prompt');
+const objectiveEl = document.getElementById('objective-line');
 const vitalBarsEl = document.getElementById('vital-bars');
 const vidaBarEl = document.getElementById('vida-bar');
 const staminaBarEl = document.getElementById('stamina-bar');
@@ -3151,6 +3170,179 @@ function initDiagPanel() {
   });
 }
 
+// --- Missão 01 "O Sócio de Quatro Patas" (tutorial) -------------------------
+let mission = null;
+let missionNameOpen = false;
+let fiscal = null;
+let objectiveTimer = 0;
+
+function missionTargetPos() {
+  if (!mission || mission.stage >= 4) return null;
+  if (mission.stage === 0) return caramelo ? { x: caramelo.state.x, z: caramelo.state.z } : null;
+  if (mission.stage === 1) return fiscal ? { x: fiscal.x, z: fiscal.z } : null;
+  if (mission.stage === 2) return mission.target || null;
+  return playerState ? { x: playerState.x, z: playerState.z } : null;
+}
+
+function findSnackTarget() {
+  let best = null, bestD = Infinity;
+  for (const ch of loadedChunks.values()) {
+    for (const f of (ch.points?.userData.features || [])) {
+      if (!['Restaurante', 'Padaria', 'Mercado'].includes(f.properties.category)) continue;
+      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      const d = Math.hypot(w.x - playerState.x, w.z - playerState.z);
+      if (d < bestD) { bestD = d; best = { x: w.x, z: w.z, name: fictionalBrandName(f.properties.name) }; }
+    }
+  }
+  return best || { x: playerState.x, z: playerState.z, name: 'a barraca de pastel' };
+}
+
+function spawnFiscal() {
+  removeFiscal();
+  const mesh = buildPlayerMesh({
+    pele: '#c68850', cabeloEstilo: 'curto', cabeloCor: '#17120e',
+    camisa: '#2b3a55', calca: '#22242a', sapato: '#222222',
+  });
+  const clipboard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.24, 0.32, 0.03),
+    new THREE.MeshStandardMaterial({ color: 0xf2ead8, roughness: 0.9 })
+  );
+  clipboard.position.set(0, -0.55, -0.12);
+  mesh.armR.add(clipboard);
+  scene.add(mesh.group);
+  const fx = -Math.sin(playerState.heading), fz = -Math.cos(playerState.heading);
+  const x = playerState.x - fx * 16, z = playerState.z - fz * 16;
+  fiscal = { mesh, x, z, y: terrainHeight(x, z), heading: 0, walkPhase: 0 };
+}
+
+function removeFiscal() {
+  if (fiscal) {
+    scene.remove(fiscal.mesh.group);
+    fiscal = null;
+  }
+}
+
+function missionSetStage(stage) {
+  if (!mission) return;
+  mission.stage = stage;
+  mission.t = 0;
+  mission.loseT = 0;
+  if (stage === 1) mission.left = 20;
+  SAVE.missionProgress.m01 = { stage, done: stage >= 4 && !!SAVE.caramelo.name };
+  persistSave();
+  if (caramelo) caramelo.state.mode = stage === 0 ? 'flee' : 'follow';
+  if (stage === 1) spawnFiscal();
+  if (stage === 2) removeFiscal();
+  if (stage === 3) mission.target = findSnackTarget();
+  updateObjectiveLine();
+  events.emit('mission:stage', { stage });
+}
+
+function missionObjectiveText() {
+  if (!mission || mission.stage >= 4 || !playerState) return '';
+  const p = playerState;
+  if (mission.stage === 0) {
+    const c = caramelo?.state;
+    const d = c ? Math.round(Math.hypot(c.x - p.x, c.z - p.z)) : null;
+    return d === null ? 'Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça!' : `Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça! (${d} m)`;
+  }
+  if (mission.stage === 1) return `Missão 01 · Despiste o Fiscal Rogério — ${Math.ceil(mission.left ?? 20)} s`;
+  if (mission.stage === 2) {
+    const t = mission.target;
+    const d = t ? Math.round(Math.hypot(t.x - p.x, t.z - p.z)) : null;
+    return `Missão 01 · Vá até ${t?.name || 'a barraca de pastel'}${d === null ? '' : ` (${d} m)`}`;
+  }
+  return 'Missão 01 · Dividindo o salgado com o Caramelo…';
+}
+
+function updateObjectiveLine() {
+  const el = document.getElementById('objective-line');
+  if (!el) return;
+  const txt = missionObjectiveText();
+  el.textContent = txt;
+  el.style.display = txt ? 'block' : 'none';
+}
+
+function openNamePanel() {
+  missionNameOpen = true;
+  const el = document.getElementById('mission-name-panel');
+  if (el) el.style.display = 'flex';
+  const inp = document.getElementById('mn-input');
+  if (inp) { inp.value = SAVE.caramelo.name || 'Caramelo'; inp.focus(); }
+  gameState.set('menu');
+}
+
+function confirmName() {
+  const inp = document.getElementById('mn-input');
+  const name = (inp?.value || '').trim() || 'Caramelo';
+  SAVE.caramelo.name = name;
+  SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 30;
+  SAVE.money = (SAVE.money || 0) + 50;
+  SAVE.missionProgress.m01 = { stage: 4, done: true };
+  persistSave();
+  missionNameOpen = false;
+  const el = document.getElementById('mission-name-panel');
+  if (el) el.style.display = 'none';
+  gameState.set('explorando');
+  if (caramelo) caramelo.state.mode = 'follow';
+  events.emit('mission:m01Complete', { name });
+  const oel = document.getElementById('objective-line');
+  if (oel) {
+    oel.textContent = `Missão completa! ${name} é seu companheiro · +R$ 50`;
+    oel.style.display = 'block';
+    setTimeout(() => { if (mission?.stage >= 4) oel.style.display = 'none'; }, 6000);
+  }
+}
+
+function missionUpdate(dt) {
+  if (!mission || !playerState || mission.stage >= 4) return;
+  const p = playerState;
+  if (mission.stage === 0 && caramelo) {
+    if (Math.hypot(caramelo.state.x - p.x, caramelo.state.z - p.z) < 1.8) missionSetStage(1);
+  } else if (mission.stage === 1 && fiscal) {
+    mission.left -= dt;
+    const dx = p.x - fiscal.x, dz = p.z - fiscal.z;
+    const d = Math.hypot(dx, dz) || 1;
+    fiscal.heading = Math.atan2(-dx, -dz);
+    fiscal.x += (dx / d) * 5.2 * dt;
+    fiscal.z += (dz / d) * 5.2 * dt;
+    fiscal.y = terrainHeight(fiscal.x, fiscal.z);
+    fiscal.walkPhase += dt * 5.2 * 1.9;
+    const sw = Math.sin(fiscal.walkPhase) * 0.55;
+    fiscal.mesh.group.position.set(fiscal.x, fiscal.y, fiscal.z);
+    fiscal.mesh.group.rotation.set(0, fiscal.heading, 0);
+    fiscal.mesh.legL.rotation.x = sw;
+    fiscal.mesh.legR.rotation.x = -sw;
+    fiscal.mesh.armL.rotation.x = -sw * 0.8;
+    fiscal.mesh.armR.rotation.x = -1.2;
+    if (d < 1.8) {
+      const fx = -Math.sin(p.heading), fz = -Math.cos(p.heading);
+      fiscal.x = p.x - fx * 16;
+      fiscal.z = p.z - fz * 16;
+      mission.left = 20;
+      mission.loseT = 0;
+    } else if (d > 35) {
+      mission.loseT += dt;
+    } else {
+      mission.loseT = 0;
+    }
+    if (mission.left <= 0 || mission.loseT > 3) missionSetStage(2);
+  } else if (mission.stage === 2 && mission.target) {
+    if (Math.hypot(mission.target.x - p.x, mission.target.z - p.z) < 6) missionSetStage(3);
+  } else if (mission.stage === 3) {
+    mission.t += dt;
+    if (mission.t > 3) {
+      missionSetStage(4);
+      openNamePanel();
+    }
+  }
+  objectiveTimer -= dt;
+  if (objectiveTimer <= 0) {
+    objectiveTimer = 0.25;
+    updateObjectiveLine();
+  }
+}
+
 function carameloBond() {
   SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 1;
 }
@@ -3316,6 +3508,10 @@ function stepFoot(dt) {
     const rx = -fz, rz = fx;
     camera.lookAt(previewX + rx * 1.05, previewY + 1.15, previewZ + rz * 1.05);
     camPos.copy(camera.position);
+    focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
+    return;
+  }
+  if (missionNameOpen && playerState) {
     focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
     return;
   }
@@ -3511,8 +3707,9 @@ function stepCommon(dt) {
   streetTimer -= dt;
   if (streetTimer <= 0) {
     streetTimer = 0.5;
-    streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'a cidade';
+    streetEl.textContent = nearestStreetLabel(focusX, focusZ) || nearestLocalityLabel(focusX, focusZ) || 'a cidade';
   }
+  missionUpdate(dt);
   if (combat) combat.update(dt);
   if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ, heading: focusHeading }, controlMode === 'foot');
   if (trafficManager && diagTraffic) trafficManager.update(dt, { x: focusX, z: focusZ });

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Open World</title>
-  <link rel="stylesheet" href="./style.css?v=41" />
+  <link rel="stylesheet" href="./style.css?v=42" />
   <script type="importmap">
     {
       "imports": {
@@ -100,8 +100,19 @@
 
   <div id="interact-prompt">F · Entrar no carro</div>
 
+  <div id="objective-line"></div>
+
+  <div id="mission-name-panel">
+    <div class="mn-box">
+      <div class="mn-title">O CACHORRO TE ADOTOU</div>
+      <p>Ele agora é seu companheiro. Dê um nome a ele:</p>
+      <input id="mn-input" type="text" placeholder="Caramelo" maxlength="24" />
+      <button id="mn-confirm" type="button">Confirmar nome</button>
+    </div>
+  </div>
+
   <div id="loading" class="panel">Carregando a cidade…</div>
 
-  <script type="module" src="./main.js?v=41"></script>
+  <script type="module" src="./main.js?v=42"></script>
 </body>
 </html>

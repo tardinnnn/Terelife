@@ -97,6 +97,50 @@ function collectDogBones(root) {
   return { legs, shins, tail, head };
 }
 
+// Recolore o pelo pra coat caramelo de vira-lata: lê a textura de cada material
+// e remapeia a luminância pra rampa marrom-quente (sombra→caramelo→creme),
+// preservando o sombreado do pelo original.
+function recolorToCaramel(model) {
+  const stops = [[0, [86, 52, 26]], [0.5, [176, 118, 60]], [1, [228, 176, 122]]];
+  const ramp = (lum) => {
+    const [a, b] = lum < 0.5 ? [stops[0], stops[1]] : [stops[1], stops[2]];
+    const t = lum < 0.5 ? lum * 2 : (lum - 0.5) * 2;
+    return [a[1][0] + (b[1][0] - a[1][0]) * t, a[1][1] + (b[1][1] - a[1][1]) * t, a[1][2] + (b[1][2] - a[1][2]) * t];
+  };
+  const done = new Set();
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m?.map?.image || done.has(m.map)) continue;
+      done.add(m.map);
+      try {
+        const img = m.map.image;
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, c.width, c.height);
+        const d = data.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+          const [r, g, b] = ramp(lum);
+          d[i] = r; d[i + 1] = g; d[i + 2] = b;
+        }
+        ctx.putImageData(data, 0, 0);
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.wrapS = m.map.wrapS; tex.wrapT = m.map.wrapT;
+        tex.repeat.copy(m.map.repeat);
+        m.map = tex;
+        m.needsUpdate = true;
+      } catch {
+        // sem textura legível: segue com a cor do material
+      }
+    }
+  });
+}
+
 export class Caramelo {
   constructor(scene, deps) {
     this.scene = scene;
@@ -119,6 +163,7 @@ export class Caramelo {
     loader.setDRACOLoader(draco);
     const gltf = await loader.loadAsync('./assets/blendkit/caramelo-dog/caramelo-dog.glb');
     const model = gltf.scene;
+    recolorToCaramel(model);
     model.traverse((o) => {
       if (!o.isMesh) return;
       o.castShadow = true;
@@ -194,10 +239,18 @@ export class Caramelo {
     for (const leg of this.mesh.legs) leg.rotation.x = 0;
     const pf = { x: Math.sin(ctx.playerHeading), z: -Math.cos(ctx.playerHeading) };
     const pr = { x: -pf.z, z: pf.x };
-    const target = {
-      x: ctx.playerPos.x - pf.x * 1.8 + pr.x * 0.8,
-      z: ctx.playerPos.z - pf.z * 1.8 + pr.z * 0.8,
-    };
+    let target;
+    if (s.mode === 'flee') {
+      // missão 01: foge do jogador mantendo distância (alvo 9 m adiante na fuga)
+      const dx = s.x - ctx.playerPos.x, dz = s.z - ctx.playerPos.z;
+      const dl = Math.hypot(dx, dz) || 1;
+      target = { x: s.x + (dx / dl) * 9, z: s.z + (dz / dl) * 9 };
+    } else {
+      target = {
+        x: ctx.playerPos.x - pf.x * 1.8 + pr.x * 0.8,
+        z: ctx.playerPos.z - pf.z * 1.8 + pr.z * 0.8,
+      };
+    }
     const dist = Math.hypot(target.x - s.x, target.z - s.z);
 
     if (s.mode === 'stay') {
@@ -208,7 +261,7 @@ export class Caramelo {
       if (dist > 25) {
         s.x = target.x; s.z = target.z;
       } else if (dist > 0.6) {
-        const speed = dist > 8 ? 7.5 : 3.4;
+        const speed = s.mode === 'flee' ? 5.6 : (dist > 8 ? 7.5 : 3.4);
         const dx = (target.x - s.x) / dist, dz = (target.z - s.z) / dist;
         s.x += dx * speed * dt;
         s.z += dz * speed * dt;
