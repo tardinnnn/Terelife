@@ -251,6 +251,49 @@ export async function loadCityKit() {
   return cityKitPromise;
 }
 
+// LOD da árvore: lod0 = partes assadas (decimadas .18 no bake), lod1 = mesma
+// malha decimada mais agressivo em runtime (o simplify offline trava nos
+// atributos dessas malhas — medido: ratio .04 manteve ~13k tris no arquivo).
+export function getTreeLODParts() {
+  const tree = cityKit?.tree;
+  if (!tree?.parts?.length) return null;
+  const lod1 = tree.parts.map((p) => ({ geometry: decimateGeoUV(p.geometry, 0.45), material: p.material }));
+  return { lod0: tree.parts, lod1 };
+}
+
+// Impostor de árvore pra >200 m: dois planos cruzados com silhueta desenhada.
+export function makeTreeImpostor() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 512;
+  const x = c.getContext('2d');
+  const greens = ['#3d5c33', '#48683c', '#2e4d26', '#55794a'];
+  x.fillStyle = '#5a4632';
+  x.beginPath();
+  x.moveTo(118, 512); x.lineTo(138, 512); x.lineTo(132, 300); x.lineTo(124, 300);
+  x.closePath(); x.fill();
+  const blobs = [[128, 150, 95], [80, 205, 62], [176, 205, 62], [128, 235, 78], [95, 120, 55], [165, 120, 55], [128, 85, 45]];
+  for (const [bx, by, br] of blobs) {
+    x.fillStyle = greens[Math.floor(Math.random() * greens.length)];
+    x.beginPath(); x.arc(bx, by, br, 0, 7); x.fill();
+  }
+  for (let i = 0; i < 260; i++) {
+    x.fillStyle = greens[Math.floor(Math.random() * greens.length)];
+    x.beginPath();
+    x.arc(40 + Math.random() * 176, 40 + Math.random() * 230, 5 + Math.random() * 10, 0, 7);
+    x.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const p1 = new THREE.PlaneGeometry(3.4, 5.2);
+  p1.translate(0, 2.6, 0);
+  const p2 = p1.clone();
+  p2.rotateY(Math.PI / 2);
+  const geometry = mergeGeometries([p1, p2]);
+  const material = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1 });
+  const hiddenMat = new THREE.MeshBasicMaterial({ visible: false });
+  return { geometry, material, hiddenMat };
+}
+
 // Carro do tráfego a partir das partes assadas do GLB (sem rodas giratórias:
 // as rodas vêm na malha). wheels=[] — o TrafficManager tolera lista vazia.
 export function makeCityKitCarMesh() {

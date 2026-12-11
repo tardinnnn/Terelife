@@ -26,7 +26,8 @@ import {
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
 import { StorefrontManager, fictionalBrandName } from './src/world/storefront.js';
-import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh } from './src/world/blendkitProps.js';
+import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh, getTreeLODParts, makeTreeImpostor } from './src/world/blendkitProps.js';
+import { InstancedMesh2 } from '@three.ez/instanced-mesh';
 import RAPIER from './vendor/rapier.es.js';
 
 // ---------------------------------------------------------------------------
@@ -1321,6 +1322,9 @@ function rngFor(seed) {
 }
 // Registro de copas pra colisão de câmera (grade espacial 12 m)
 const treeGrid = new Map();
+let treeImeshes = null; // InstancedMesh2 das árvores BK (LOD 0/1/impostor)
+const bkTreeSpotsByChunk = new Map();
+let treeRebuildTimer = null;
 const chunkTreeSpots = new Map();
 const TREE_CELL = 12;
 function registerTreeSpots(key, spots) {
@@ -1362,6 +1366,45 @@ function cameraTreeFraction(fx, fy, fz, tx, ty, tz) {
   return 1;
 }
 
+// Árvores BK globais via InstancedMesh2: LOD por distância (60 m / 200 m) e
+// culling por instância. Reconstruído com debounce a cada load/unload de bloco.
+function createTreeImeshes() {
+  if (treeImeshes) return;
+  const lod = getTreeLODParts();
+  if (!lod) return;
+  const impostor = makeTreeImpostor();
+  treeImeshes = lod.lod0.map((part, i) => {
+    const im = new InstancedMesh2(part.geometry, part.material, { capacity: 2048, createEntities: true, allowsEuler: true, renderer });
+    im.castShadow = false;
+    im.frustumCulled = false; // o culling é por instância, interno da lib
+    if (lod.lod1[i]) im.addLOD(lod.lod1[i].geometry, lod.lod1[i].material, 60);
+    if (i === 0) im.addLOD(impostor.geometry, impostor.material, 200);
+    else im.addLOD(impostor.geometry, impostor.hiddenMat, 200);
+    scene.add(im);
+    return im;
+  });
+}
+function refreshTreeInstances() {
+  if (!treeImeshes) return;
+  const all = [];
+  for (const spots of bkTreeSpotsByChunk.values()) all.push(...spots);
+  for (const im of treeImeshes) {
+    im.clearInstances();
+    if (all.length) {
+      im.addInstances(all.length, (obj, i) => {
+        const s = all[i];
+        obj.position.set(s.x, s.y, s.z);
+        obj.rotation.y = s.yaw;
+        obj.scale.setScalar(s.s);
+      });
+    }
+  }
+}
+function scheduleTreeRebuild() {
+  if (treeRebuildTimer) return;
+  treeRebuildTimer = setTimeout(() => { treeRebuildTimer = null; refreshTreeInstances(); }, 800);
+}
+
 function buildChunkProps(segs, group, cx, cz) {
   const drivable = segs.filter((s) => s.len > 3);
   if (!drivable.length) return;
@@ -1389,24 +1432,13 @@ function buildChunkProps(segs, group, cx, cz) {
     treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
   }
   const kit = getCityKit();
-  if (kit?.tree?.parts?.length && treeMats.length) {
-    // Árvores BK DECIMADAS (~1-2k tris) instanciadas, teto de 36/bloco, sem sombra:
-    // visual semi-realista a custo suportável. O resto das vagas fica sem árvore.
+  if (kit?.tree?.parts?.length && treeImeshes && treeMats.length) {
+    // Árvores BK via InstancedMesh2 global (LOD 60/200 m + impostor, culling por instância)
     const bkTrees = treeMats.slice(0, 24);
-    registerTreeSpots(chunkKey(cx, cz), bkTrees.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s })));
-    for (const part of kit.tree.parts) {
-      const inst = new THREE.InstancedMesh(part.geometry, part.material, bkTrees.length);
-      inst.userData.kitShared = true;
-      bkTrees.forEach((it, i) => {
-        const m = new THREE.Matrix4().compose(
-          new THREE.Vector3(it.x, it.y - 0.05, it.z),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
-          new THREE.Vector3(it.s * 0.95, it.s * 0.95, it.s * 0.95));
-        inst.setMatrixAt(i, m);
-      });
-      inst.castShadow = false; // BK decimada sem sombra: custo sem ganho a essa escala
-      group.add(inst);
-    }
+    const spots = bkTrees.map((it) => ({ x: it.x, z: it.z, y: it.y, yaw: it.yaw, s: it.s * 0.95, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s }));
+    bkTreeSpotsByChunk.set(chunkKey(cx, cz), spots);
+    registerTreeSpots(chunkKey(cx, cz), spots);
+    scheduleTreeRebuild();
   } else if (treeMats.length) {
     registerTreeSpots(chunkKey(cx, cz), treeMats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 1.2 * it.s, y1: it.y + 3.6 * it.s, r: 2.2 * it.s })));
     const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
@@ -1738,6 +1770,7 @@ function unloadChunk(key) {
   if (!ch) return;
   DEMTILE_CACHE.delete(key);
   unregisterTreeSpots(key);
+  if (bkTreeSpotsByChunk.delete(key)) scheduleTreeRebuild();
   if (physics) {
     for (const col of buildingColliders.get(key) || []) physics.removeCollider(col);
     buildingColliders.delete(key);
@@ -2453,6 +2486,8 @@ async function init() {
   scene.add(car.group);
   // visual do carro do jogador vira o GLB do kit quando ele carregar (fallback: caixas)
   loadCityKit().then(() => {
+    createTreeImeshes();
+    refreshTreeInstances();
     const bk = makeCityKitCarMesh();
     if (!bk) return;
     for (const child of [...car.group.children]) {

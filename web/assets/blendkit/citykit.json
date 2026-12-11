@@ -5,7 +5,6 @@
   "bench": { "file": "park-bench/park-bench.glb", "name": "Park bench", "license": "royalty_free", "targetH": 0.85 },
   "bin": { "file": "trash-bin/trash-bin.glb", "name": "Trash Bin", "license": "royalty_free", "targetH": 0.7 },
   "bikeRack": { "file": "bicycle-rack/bicycle-rack.glb", "name": "Bicycle rack with 4 slots", "license": "royalty_free", "targetH": 0.8 },
-  "bicycle": { "file": "city-bicycle/city-bicycle.glb", "name": "Pink city bicycle", "license": "cc_zero", "targetH": 1.05 },
   "trafficLight": { "file": "traffic-light/traffic-light.glb", "name": "Traffic Light", "license": "royalty_free", "targetH": 3.6 },
   "foodCart": { "file": "food-cart/food-cart.glb", "name": "Stylized Street Food Cart", "license": "royalty_free", "targetH": 2.3 }
 }
