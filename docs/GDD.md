@@ -7,7 +7,7 @@ Ao terminar cada fase, atualizar a seção **9. Estado atual**.
 
 - **Gênero:** sandbox de mundo aberto com comédia absurda + simulador de vida urbana + modo online social.
 - **Cenário:** réplica de Teresópolis/RJ (relevo IBGE RJ25, ruas e prédios OSM/Open Buildings, estabelecimentos Overture/OSM, bairros do Vai de Ônibus).
-- **Tom:** humor brasileiro de cidade do interior, caótico e cartunesco. Violência arcade e cômica: **sem sangue, sem armas de fogo**; nocaute = personagem tonto com estrelinhas, levanta e sai resmungando.
+- **Tom:** humor brasileiro de cidade do interior, caótico — mas **semi-realista estilo Second Life** (§4.13): personagens com proporção humana normal; o absurdo está nas situações (tias dando bolsada, prefeito acenando sem parar, Zé Profeta, emotes exagerados), não no desenho. Violência arcade e cômica: **sem sangue, sem armas de fogo**; nocaute = personagem tonto com estrelinhas, levanta e sai resmungando.
 - **Referências:** GTA (mundo aberto, perseguição), Bully (luta e humor), The Sims (casa e relacionamentos).
 
 ### 1.1 Regras de conteúdo (obrigatórias)
@@ -39,8 +39,8 @@ O solo funciona **100% offline** (salvamento local). O online é a última fase.
 
 ### 4.1 Personagem do jogador
 Andar, correr (stamina), pular, agachar, interagir (**E**), entrar/sair de veículos (**F**).
-Câmera em 3ª pessoa a pé; dentro do veículo, a câmera de veículo atual.
-Aparência customizável (cabeça, tronco, pernas, pés, acessório).
+Câmera social em 3ª pessoa próxima a pé (zoom na rodinha, **P** modo foto sem HUD, **T** selfie); dentro do veículo, a câmera de veículo atual.
+Aparência customizável estilo Second Life (**O** abre o painel): altura, compleição, tom de pele, estilo/cor de cabelo, camisa, calça e sapato — slots salvos no SAVE.
 Atributos: vida, stamina, dinheiro, reputação por tribo (EMOs, idosos, motoboys, feirantes).
 
 ### 4.2 Combate arcade (estilo Bully)
@@ -108,6 +108,15 @@ principais seguindo o grafo, semáforos simples. Densidade por bairro/horário. 
 
 ### 4.12 Ciclo dia/noite e clima
 Relógio (1 dia = 48 min). Neblina da serra de manhã, chuva ocasional. Lojas abrem/fecham; mais guardas à noite no Centro.
+
+### 4.13 Direção de arte — semi-realista estilo Second Life
+Referência visual: **Second Life** — simulador social semi-realista. Combina com o modo online “Tá Todo Mundo Louco”: é o visual clássico de socialização, print e selfie na Feirinha.
+- **Avatares personalizáveis são o coração do estilo.** Base: corpo humano do **MakeHuman/MPFB2** (plugin do Blender) exportado em **.glb com morph targets** (altura, peso, nariz, olhos, boca), que o three.js lê nativamente. Cabelos e roupas são malhas separadas em camadas por slot (cabeça, tronco, pernas, pés). Animações (andar, correr, sentar, acenar, dançar, brigar) do **Mixamo** (grátis), convertidas p/ .glb no Blender.
+- **Lojas com cara de loja de verdade:** foto de fachada retificada virando textura do prédio (pipeline de fotos já combinado) + **interior falso** (interior mapping) nas vitrines — profundidade sem modelar o interior.
+- **Iluminação realista, já a do jogo:** PBR, céu HDRI, sombras suaves. **Sem contorno preto, sem cel shading.**
+- **Câmera social:** 3ª pessoa próxima + câmera livre p/ foto/selfie (os jogadores vão querer print na Feirinha do Alto).
+- **HUD discreto e semitransparente**, no lugar dos “adesivos” do protótipo inicial.
+- No web hoje: avatar procedural proporcionado com os mesmos slots (fallback) + loader de .glb por manifest (`web/assets/avatar/manifest.json`) pronto p/ receber a base MakeHuman e os clipes Mixamo.
 
 ## 5. Elenco de NPCs fixos
 
@@ -177,7 +186,7 @@ Implementação atual mora em `web/` (main.js monolítico + `web/src/core/`). A 
 - Barramento de eventos (`events.emit('player:knockout', {...})`) ligando sistemas sem dependência direta.
 - Máquina de estados: `explorando | missao | prisao | dialogo | menu | onibus`.
 - Física: começa com a de veículo atual; para personagens e colisão com prédios, **Rapier (WASM)** com colisores só nos blocos carregados.
-- Personagens: .glb low-poly com esqueleto e animações (andar, correr, soco, chute, tonto, sentar, dirigir). Placeholders aceitáveis até a fase de arte.
+- Personagens: **.glb semi-realista do MakeHuman/MPFB2** com morph targets (rosto/corpo) + cabelos/roupas como malhas por slot; animações Mixamo convertidas p/ .glb (andar, correr, soco, chute, tonto, sentar, dirigir, acenar, dançar). Loader por manifest em `web/src/player/avatarGlb.js`; sem asset, vale o procedural proporcionado de `player.js`. Fachadas: foto retificada como textura + interior falso na vitrine (`web/src/world/storefront.js`).
 - Salvamento: localStorage/IndexedDB no solo; JSON versionado.
 - Desempenho: meta **60 FPS e < 400 MB** em PC comum. Pedestres/carros/árvores instanciados; IA só nos blocos próximos.
 
@@ -213,4 +222,5 @@ Cada fase termina com: jogo rodando sem erros no console, FPS medido, e esta se�
 - **Paredão no morro:** malha manual do Mirante removida; faces íngremes restantes são do próprio DEM IBGE em encosta extrema (anomalia de sombra conhecida da fonte).
 - **Fase 2 (concluída):** combate arcade (`web/src/combat/combat.js` — soco fraco/forte, chute **K**, bloqueio, esquiva **L**, **lock-on por Tab** com snap de mira, especiais **1–4**: Pastelada (projétil que tonta), Chinelada Voadora (dash+acertada), Bolsada da Tia (AoE), Abraço de Urso (agarrar e arremessar), **armas improvisadas** na mão com bônus e durabilidade — baguete inicial, outras caem de NPCs nocauteados, **V** cicla) + NPCs genéricos (`web/src/npc/npc.js` — até 14 perto do jogador vagando pelas ruas, perseguindo/atacando, nocaute cômico com estrelinhas por 5 s e fuga; estados agarrado/distraído/cão). Desbloqueios de especiais por estatísticas salvas (KOs/bloqueios).
 - **Fase 3 (parcial):** tráfego (`web/src/world/traffic.js` — até 10 carros de IA com rotas A* no grafo dos blocos carregados, mão única de *_link respeitada) + pedestres (`web/src/world/pedestrians.js` — até 18 andando nas calçadas, trocando de via nos cruzamentos, travessia fora da faixa ocasional) + **Caramelo** (`web/src/npc/caramelo.js` — segue o jogador a pé, senta no carona dirigindo, teleporta se ficar pra trás; comandos **J** farejar (lugar a ≤50 m no popup), **U** distrair, **B** latir/afugentar, **H** seguir/parar; afinidade no SAVE). Pendente: semáforos, colisão Rapier de NPCs/pedestres, animações .glb.
+- **Direção visual semi-realista (Second Life) adotada** (§4.13, decisão do usuário): fora o caricato; humor nas situações. Aplicado no web: avatar procedural proporcionado (~1.75 m, rosto mínimo, tecido procedural) com slots completos no SAVE (altura, corpo, pele, cabelo estilo/cor, camisa, calça, sapato) + **painel de personalização (O)** que reconstrói o avatar ao vivo; NPCs/pedestres com aparências aleatórias completas; **câmera social próxima** (5.2 m + zoom na rodinha), **modo foto (P)** que esconde o HUD e **selfie (T)**; HUD translúcido discreto; **fachadas de loja** com interior falso (pool de 10, letreiro com nome real do estabelecimento) viradas pra rua mais próxima; **loader .glb MakeHuman/Mixamo** por manifest pronto (sem asset, fallback silencioso). Pendente de asset: exportar a base no Blender (MakeHuman/MPFB2 + morphs), converter animações do Mixamo e coletar as fotos de fachada.
 - **Próxima:** Fase 4 — procurado/guarda municipal, veículo de fuga com dano, prisão + Seu Tião + 3 minigames.

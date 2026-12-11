@@ -20,6 +20,8 @@ import { TrafficManager } from './src/world/traffic.js';
 import { PedestrianManager } from './src/world/pedestrians.js';
 import { buildRoadGraph } from './src/world/roadGraph.js';
 import { Caramelo } from './src/npc/caramelo.js';
+import { tryLoadGlbAvatar, applyAppearanceMorphs } from './src/player/avatarGlb.js';
+import { StorefrontManager } from './src/world/storefront.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
 // ---------------------------------------------------------------------------
@@ -2018,6 +2020,10 @@ let carBody = null, carCollider = null;
 let npcManager = null, combat = null;
 let trafficManager = null, pedManager = null, caramelo = null;
 let weaponMount = null;
+let storefrontManager = null;
+let glbAvatar = null, avatarMixer = null;
+let footCamDist = 5.2; // câmera social próxima (GDD 4.13); rodinha ajusta 1.1–9 m
+let photoMode = false, selfieMode = false;
 let roadGraph = null, roadGraphDirty = true;
 function getRoadGraph() {
   if (roadGraphDirty) {
@@ -2110,6 +2116,11 @@ async function init() {
     pointOnRoadNear: (x, z, minR, maxR) => pointOnRoadNear(x, z, minR, maxR),
   });
   caramelo = new Caramelo(scene, { terrainHeight, roadHeightAt, events });
+  storefrontManager = new StorefrontManager(scene, {
+    terrainHeight,
+    segsNear: (x, z) => nearSegPool(x, z),
+    featuresNear: (x, z, r) => nearbyPlaceFeatures(x, z, r),
+  });
   canvas.addEventListener('pointerdown', (e) => { if (controlMode === 'foot' && combat) combat.mouseDown(e.button); });
   canvas.addEventListener('pointerup', (e) => { if (controlMode === 'foot' && combat) combat.mouseUp(e.button); });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -2144,9 +2155,10 @@ async function init() {
     player.group.rotation.y = playerState.heading;
   }
   weaponMount = new THREE.Group();
-  weaponMount.position.set(0, -0.62, -0.05);
-  player.armR.add(weaponMount);
+  attachWeaponMount();
   refreshWeaponMesh();
+  initAvatarPanel();
+  tryUpgradeAvatar(); // .glb MakeHuman se houver web/assets/avatar/manifest.json; senão segue procedural
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   gameState.set('explorando');
   events.emit('player:spawn', { x: carState.x, z: carState.z });
@@ -2177,6 +2189,11 @@ async function init() {
     camYaw = Math.atan2(-fx0, -fz0); // câmera atrás do jogador, no eixo do carro (carro fica à esquerda no quadro)
   }
   registerFootOrbit();
+  canvas.addEventListener('wheel', (e) => {
+    if (controlMode !== 'foot') return;
+    const min = photoMode ? 1.1 : 2.2;
+    footCamDist = THREE.MathUtils.clamp(footCamDist + Math.sign(e.deltaY) * 0.6, min, 9);
+  }, { passive: true });
 
   stats = new Stats();
   stats.showPanel = 0;
@@ -2226,6 +2243,12 @@ async function init() {
     get trafficManager() { return trafficManager; },
     get pedManager() { return pedManager; },
     get caramelo() { return caramelo; },
+    get storefrontManager() { return storefrontManager; },
+    get glbAvatar() { return glbAvatar; },
+    get photoMode() { return photoMode; },
+    get selfieMode() { return selfieMode; },
+    get footCamDist() { return footCamDist; },
+    camera, rebuildAvatar, toggleAvatarPanel, togglePhotoMode,
   };
 }
 
@@ -2280,6 +2303,16 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyU' && controlMode === 'foot') carameloDistract();
   if (e.code === 'KeyB' && controlMode === 'foot') carameloBark();
   if (e.code === 'KeyH' && caramelo) caramelo.toggleFollow();
+  const tag = e.target?.tagName;
+  const typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+  if (!typing) {
+    if (e.code === 'KeyO') toggleAvatarPanel();
+    if (e.code === 'KeyP') togglePhotoMode();
+    if (e.code === 'KeyT' && controlMode === 'foot') {
+      selfieMode = !selfieMode;
+      events.emit('camera:selfie', { on: selfieMode });
+    }
+  }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('resize', () => {
@@ -2432,6 +2465,151 @@ function refreshWeaponMesh() {
   if (w) weaponMount.add(buildWeaponMesh(w.type));
 }
 
+function disposeObject(root) {
+  root.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+    }
+  });
+}
+
+function attachWeaponMount() {
+  if (!weaponMount || !player) return;
+  const u = (SAVE.player.appearance.altura || 1.75) / 1.75;
+  weaponMount.position.set(0, -0.60 * u, -0.05);
+  player.armR.add(weaponMount);
+}
+
+// Reconstrói o avatar procedural a partir do SAVE (ou ajusta morphs/escala do .glb).
+function rebuildAvatar() {
+  if (!playerState) return;
+  if (glbAvatar) {
+    applyAppearanceMorphs(glbAvatar.root, SAVE.player.appearance);
+    const app = SAVE.player.appearance;
+    glbAvatar.root.scale.set(app.build || 1, (app.altura || 1.75) / 1.75, app.build || 1);
+    attachWeaponMount();
+    refreshWeaponMesh();
+    return;
+  }
+  if (player) {
+    scene.remove(player.group);
+    disposeObject(player.group);
+  }
+  player = buildPlayerMesh(SAVE.player.appearance);
+  scene.add(player.group);
+  player.group.position.set(playerState.x, playerState.y, playerState.z);
+  player.group.rotation.y = playerState.heading;
+  attachWeaponMount();
+  refreshWeaponMesh();
+  events.emit('avatar:changed', { appearance: SAVE.player.appearance });
+}
+
+function toCssColor(v, fallback) {
+  if (typeof v === 'string' && v.startsWith('#')) return v;
+  if (typeof v === 'number') return `#${v.toString(16).padStart(6, '0')}`;
+  return fallback;
+}
+
+// Painel de personalização do avatar (tecla O) — sliders/seletores dos slots do SAVE.
+function initAvatarPanel() {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('avatar-panel');
+  if (!panel) return;
+  const app = SAVE.player.appearance;
+  const alturaEl = $('av-altura'), buildEl = $('av-build');
+  alturaEl.value = app.altura || 1.75;
+  buildEl.value = app.build || 1.0;
+  $('av-altura-val').textContent = `${Number(alturaEl.value).toFixed(2)} m`;
+  $('av-build-val').textContent = `${Number(buildEl.value).toFixed(2)}`;
+  $('av-pele').value = toCssColor(app.pele, '#c68850');
+  $('av-cabelo').value = app.cabeloEstilo || 'curto';
+  $('av-cabelo-cor').value = toCssColor(app.cabeloCor, '#2b211c');
+  $('av-camisa').value = toCssColor(app.camisa ?? app.tronco, '#2a9d8f');
+  $('av-calca').value = toCssColor(app.calca ?? app.pernas, '#2b3a55');
+  $('av-sapato').value = toCssColor(app.sapato ?? app.pes, '#222222');
+
+  let rebuildTimer = null;
+  const collect = () => {
+    const a = SAVE.player.appearance;
+    a.altura = parseFloat(alturaEl.value);
+    a.build = parseFloat(buildEl.value);
+    a.pele = $('av-pele').value;
+    a.cabeloEstilo = $('av-cabelo').value;
+    a.cabeloCor = $('av-cabelo-cor').value;
+    a.camisa = $('av-camisa').value;
+    a.calca = $('av-calca').value;
+    a.sapato = $('av-sapato').value;
+    a.tronco = a.camisa; a.pernas = a.calca; a.pes = a.sapato; // slots legados
+    $('av-altura-val').textContent = `${a.altura.toFixed(2)} m`;
+    $('av-build-val').textContent = `${a.build.toFixed(2)}`;
+    persistSave();
+    clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(rebuildAvatar, 90);
+  };
+  for (const id of ['av-altura', 'av-build', 'av-pele', 'av-cabelo', 'av-cabelo-cor', 'av-camisa', 'av-calca', 'av-sapato']) {
+    const el = $(id);
+    el?.addEventListener('input', collect);
+    el?.addEventListener('change', collect);
+  }
+}
+
+function toggleAvatarPanel() {
+  const panel = document.getElementById('avatar-panel');
+  if (!panel) return;
+  const open = panel.style.display !== 'block';
+  panel.style.display = open ? 'block' : 'none';
+  if (open && photoMode) togglePhotoMode();
+  events.emit('avatar:panel', { open });
+}
+
+// Modo foto (tecla P): esconde todo o HUD pra tirar print/Feirinha selfie limpa.
+function togglePhotoMode() {
+  photoMode = !photoMode;
+  document.body.classList.toggle('photo-mode', photoMode);
+  if (photoMode) {
+    const panel = document.getElementById('avatar-panel');
+    if (panel) panel.style.display = 'none';
+  }
+  events.emit('camera:photo', { on: photoMode });
+}
+
+// Troca o avatar procedural pelo .glb do MakeHuman se o manifest existir (GDD 4.13).
+async function tryUpgradeAvatar() {
+  const loaded = await tryLoadGlbAvatar();
+  if (!loaded || !playerState) return;
+  if (player) {
+    scene.remove(player.group);
+    disposeObject(player.group);
+  }
+  const container = new THREE.Group();
+  container.add(loaded.root);
+  scene.add(container);
+  const app = SAVE.player.appearance;
+  const u = (app.altura || 1.75) / 1.75;
+  const dummyPivot = (x, y) => {
+    const p = new THREE.Group();
+    p.position.set(x, y, 0);
+    return p;
+  };
+  const legL = dummyPivot(-0.095 * u, 0.90 * u);
+  const legR = dummyPivot(0.095 * u, 0.90 * u);
+  const armL = dummyPivot(-0.24 * u, 1.43 * u);
+  const armR = dummyPivot(0.24 * u, 1.43 * u);
+  player = { group: container, legL, legR, armL, armR, head: dummyPivot(0, 1.55 * u), glb: true };
+  container.position.set(playerState.x, playerState.y, playerState.z);
+  container.rotation.y = playerState.heading;
+  glbAvatar = loaded;
+  applyAppearanceMorphs(loaded.root, app);
+  attachWeaponMount();
+  refreshWeaponMesh();
+  if (loaded.clips && loaded.clips.length) {
+    avatarMixer = new THREE.AnimationMixer(loaded.root);
+    avatarMixer.clipAction(loaded.clips[0]).play();
+  }
+  events.emit('avatar:glbLoaded', {});
+}
+
 function carameloBond() {
   SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 1;
 }
@@ -2488,6 +2666,20 @@ function syncCarBody() {
   carBody.setNextKinematicTranslation({ x: carState.x, y: y + 0.75, z: carState.z });
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(car.group.rotation.x, car.group.rotation.y, 0, 'YXZ'));
   carBody.setNextKinematicRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
+}
+
+// Estabelecimentos conhecidos perto de um ponto (fachadas de loja, GDD 4.13).
+function nearbyPlaceFeatures(cx, cz, r) {
+  const out = [];
+  for (const ch of loadedChunks.values()) {
+    for (const f of (ch.points?.userData.features || [])) {
+      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      const d = Math.hypot(w.x - cx, w.z - cz);
+      if (d <= r) out.push({ name: f.properties.name, category: f.properties.category, x: w.x, z: w.z, d });
+    }
+  }
+  out.sort((a, b) => a.d - b.d);
+  return out;
 }
 
 function nearSegPool(cx, cz) {
@@ -2634,17 +2826,29 @@ function stepFoot(dt) {
     car.group.rotation.y = -carState.heading;
     for (const w of car.wheels) w.spinner.rotation.x += (carState.speed / 0.34) * dt;
   }
-  // câmera orbital em 3ª pessoa (arrastar o mouse gira)
-  const dist = 8.5;
-  const desired = new THREE.Vector3(
-    playerState.x + Math.sin(camYaw) * Math.cos(camPitch) * dist,
-    playerState.y + 1.6 + Math.sin(camPitch) * dist,
-    playerState.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
-  );
-  desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 0.8);
-  camPos.lerp(desired, 1 - Math.exp(-dt * 10));
-  camera.position.copy(camPos);
-  camera.lookAt(playerState.x, playerState.y + 1.55, playerState.z);
+  // câmera social em 3ª pessoa próxima (arrastar gira, rodinha dá zoom)
+  if (selfieMode) {
+    // selfie (T): câmera à frente do rosto, olhando pro personagem
+    const fx = -Math.sin(playerState.heading), fz = -Math.cos(playerState.heading);
+    const rx = -fz, rz = fx;
+    const headY = playerState.y + (playerState.crouch ? 1.2 : 1.58);
+    const cx = playerState.x + fx * 1.15 + rx * 0.3;
+    const cz = playerState.z + fz * 1.15 + rz * 0.3;
+    camera.position.set(cx, Math.max(headY + 0.05, terrainHeight(cx, cz) + 0.6), cz);
+    camera.lookAt(playerState.x, headY, playerState.z);
+    camPos.copy(camera.position);
+  } else {
+    const dist = footCamDist;
+    const desired = new THREE.Vector3(
+      playerState.x + Math.sin(camYaw) * Math.cos(camPitch) * dist,
+      playerState.y + 1.6 + Math.sin(camPitch) * dist,
+      playerState.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
+    );
+    desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 0.8);
+    camPos.lerp(desired, 1 - Math.exp(-dt * 10));
+    camera.position.copy(camPos);
+    camera.lookAt(playerState.x, playerState.y + 1.55, playerState.z);
+  }
   focusX = playerState.x; focusZ = playerState.z;
   focusHeading = Math.atan2(-Math.sin(playerState.heading), Math.cos(playerState.heading));
 }
@@ -2733,6 +2937,8 @@ function stepCommon(dt) {
     carPos: { x: carState.x, z: carState.z },
     carHeading: carState.heading,
   });
+  if (avatarMixer) avatarMixer.update(dt);
+  if (storefrontManager) storefrontManager.update(dt, { x: focusX, z: focusZ });
   if (vitalBarsEl) {
     vitalBarsEl.style.display = controlMode === 'foot' ? 'block' : 'none';
     vidaBarEl.style.width = `${SAVE.player.attributes.vida}%`;

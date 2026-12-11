@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildPlayerMesh } from '../player/player.js';
+import { buildPlayerMesh, randomAppearance } from '../player/player.js';
 
 // NPCs genéricos (Fases 2-3, GDD 4.2/4.11): placeholders low-poly com IA básica
 // (vagar pelas ruas, perseguir/fugir) e nocaute cômico com estrelinhas. Sem Rapier por ora.
@@ -43,7 +43,7 @@ export class NpcManager {
   spawnOne(focus) {
     const pt = this.deps.pointNear(focus.x, focus.z, 260, 30);
     if (!pt) return;
-    const mesh = buildPlayerMesh({ tronco: TRIBE_COLORS[Math.floor(Math.random() * TRIBE_COLORS.length)] });
+    const mesh = buildPlayerMesh(randomAppearance());
     const y = this.deps.terrainHeight(pt.x, pt.z);
     mesh.group.position.set(pt.x, y, pt.z);
     this.scene.add(mesh.group);

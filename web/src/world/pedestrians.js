@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildPlayerMesh } from '../player/player.js';
+import { buildPlayerMesh, randomAppearance } from '../player/player.js';
 
 // Pedestres da Fase 3 (GDD 4.11): andam pelas calçadas dos blocos carregados,
 // trocam de via nos cruzamentos e às vezes atravessam fora da faixa.
@@ -16,7 +16,7 @@ export class PedestrianManager {
   spawnOne(focus) {
     const pt = this.deps.pointOnRoadNear(focus.x, focus.z, 45, 280);
     if (!pt || !pt.seg) return;
-    const mesh = buildPlayerMesh({ tronco: SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)] });
+    const mesh = buildPlayerMesh(randomAppearance());
     this.scene.add(mesh.group);
     this.walkers.push({
       mesh, seg: pt.seg, t: pt.t, side: pt.side,

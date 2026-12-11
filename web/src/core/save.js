@@ -10,7 +10,12 @@ export function defaultSave() {
     inventory: [],
     caramelo: { name: null, affinity: 0, inventory: [] },
     player: {
-      appearance: { cabeca: null, tronco: null, pernas: null, pes: null, acessorio: null },
+      appearance: {
+        altura: 1.75, build: 1.0, pele: '#c68850',
+        cabeloEstilo: 'curto', cabeloCor: '#2b211c',
+        camisa: '#2a9d8f', calca: '#2b3a55', sapato: '#222222',
+        cabeca: null, tronco: null, pernas: null, pes: null, acessorio: null,
+      },
       attributes: { vida: 100, stamina: 100 },
     },
     combat: {
@@ -32,7 +37,10 @@ export function loadSave() {
     const base = defaultSave();
     return {
       ...base, ...parsed,
-      player: { ...base.player, ...(parsed.player || {}) },
+      player: {
+        ...base.player, ...(parsed.player || {}),
+        appearance: { ...base.player.appearance, ...((parsed.player || {}).appearance || {}) },
+      },
       combat: { ...base.combat, ...(parsed.combat || {}) },
     };
   } catch {

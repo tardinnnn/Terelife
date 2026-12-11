@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Teresópolis Open World — Protótipo Parte 1</title>
-  <link rel="stylesheet" href="./style.css?v=19" />
+  <link rel="stylesheet" href="./style.css?v=21" />
   <script type="importmap">
     {
       "imports": {
@@ -34,7 +34,8 @@
     <strong>C</strong> câmera &nbsp;·&nbsp; <strong>R</strong> voltar ao spawn<br>
     <strong>F</strong> entrar/sair do carro · <strong>E</strong> interagir · <strong>Shift</strong> correr · arrastar: câmera (a pé)<br>
     <strong>Mouse</strong> soco (segurar = forte) · <strong>K</strong> chute · <strong>L</strong> esquiva · <strong>botão direito</strong> bloquear<br>
-    <strong>Tab</strong> fixar alvo · <strong>1-4</strong> especiais · <strong>V</strong> arma · <strong>J/U/B</strong> comandos do Caramelo · <strong>H</strong> seguir/parar
+    <strong>Tab</strong> fixar alvo · <strong>1-4</strong> especiais · <strong>V</strong> arma · <strong>J/U/B</strong> comandos do Caramelo · <strong>H</strong> seguir/parar<br>
+    <strong>O</strong> personalizar avatar · <strong>P</strong> modo foto · <strong>T</strong> selfie · rodinha: zoom da câmera
     <br><span id="stats-line">—</span>
   </div>
 
@@ -44,10 +45,40 @@
     <div id="weapon-line">mãos vazias</div>
   </div>
 
+  <div id="avatar-panel" class="panel">
+    <div class="av-title">PERSONALIZAR AVATAR</div>
+    <div class="av-row"><span>Altura</span><input id="av-altura" type="range" min="1.5" max="2" step="0.01" /><b id="av-altura-val"></b></div>
+    <div class="av-row"><span>Corpo</span><input id="av-build" type="range" min="0.8" max="1.35" step="0.01" /><b id="av-build-val"></b></div>
+    <div class="av-row"><span>Pele</span>
+      <select id="av-pele">
+        <option value="#f1c9a5">clara</option>
+        <option value="#e0ac69">dourada</option>
+        <option value="#c68850" selected>morena</option>
+        <option value="#9c6644">castanha</option>
+        <option value="#6b4423">negra</option>
+        <option value="#4a2f1d">retinta</option>
+      </select>
+    </div>
+    <div class="av-row"><span>Cabelo</span>
+      <select id="av-cabelo">
+        <option value="curto" selected>curto</option>
+        <option value="longo">longo</option>
+        <option value="coque">coque</option>
+        <option value="cacheado">cacheado</option>
+        <option value="bone">boné</option>
+        <option value="careca">careca</option>
+      </select>
+    </div>
+    <div class="av-row"><span>Cor do cabelo</span><input id="av-cabelo-cor" type="color" /></div>
+    <div class="av-row"><span>Camisa</span><input id="av-camisa" type="color" /></div>
+    <div class="av-row"><span>Calça</span><input id="av-calca" type="color" /></div>
+    <div class="av-row"><span>Sapato</span><input id="av-sapato" type="color" /></div>
+  </div>
+
   <div id="place-popup"><div class="pp-name"></div><div class="pp-cat"></div></div>
 
   <div id="loading" class="panel">Carregando Teresópolis do OpenStreetMap…</div>
 
-  <script type="module" src="./main.js?v=19"></script>
+  <script type="module" src="./main.js?v=21"></script>
 </body>
 </html>
