@@ -63,7 +63,7 @@ export class TrafficManager {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 1.2;
-      if (this.cars.length < 10) this.spawnOne(focus);
+      if (this.cars.length < 6) this.spawnOne(focus); // teto menor: carro BK é pesado (200k tris antes de decimar)
     }
     for (let i = this.cars.length - 1; i >= 0; i--) {
       const c = this.cars[i];

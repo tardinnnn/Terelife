@@ -40,6 +40,54 @@ function makeLoader() {
   return loader;
 }
 
+// Decimação por agrupamento espacial (voxel): junta vértices próximos na média
+// e descarta triângulos degenerados. O carro BK tem 200k tris; com célula de
+// 7 cm cai pra dezenas de milhares mantendo a silhueta (rodas incluídas).
+function decimateGeo(geo, cell) {
+  const pos = geo.attributes.position;
+  const col = geo.attributes.color;
+  const clusters = new Map();
+  const reps = [];
+  const remap = new Uint32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
+    let idx = clusters.get(key);
+    if (idx === undefined) {
+      idx = reps.length;
+      clusters.set(key, idx);
+      reps.push({ x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, n: 0 });
+    }
+    const rep = reps[idx];
+    rep.x += x; rep.y += y; rep.z += z;
+    if (col) { rep.r += col.getX(i); rep.g += col.getY(i); rep.b += col.getZ(i); }
+    rep.n++;
+    remap[i] = idx;
+  }
+  const positions = new Float32Array(reps.length * 3);
+  const colors = new Float32Array(reps.length * 3);
+  reps.forEach((rep, i) => {
+    positions[i * 3] = rep.x / rep.n;
+    positions[i * 3 + 1] = rep.y / rep.n;
+    positions[i * 3 + 2] = rep.z / rep.n;
+    colors[i * 3] = rep.r / rep.n;
+    colors[i * 3 + 1] = rep.g / rep.n;
+    colors[i * 3 + 2] = rep.b / rep.n;
+  });
+  const indices = [];
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+    if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  out.setIndex(indices);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  return out;
+}
+
 // Assa as malhas de um GLB num conjunto de partes {geometry, material} com origem
 // na base/centro, escala uniforme pro alvo (altura ou comprimento) e — no modo
 // comprimento — comprimento alinhado no eixo Z (convenção dos carros do jogo).
@@ -85,7 +133,10 @@ function bakeParts(scene, target, byLength = false) {
       geo.setAttribute('color', new THREE.BufferAttribute(carr, 3));
       geos.push(geo);
     }
-    const mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+    let mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+    if (mergedGeo && mergedGeo.attributes.position.count > 90000) {
+      mergedGeo = decimateGeo(mergedGeo, 0.07);
+    }
     if (mergedGeo) {
       const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 });
       return { parts: [{ geometry: mergedGeo, material: mat }], rawScene: scene, heightM: size.y * k, lengthM: target };
@@ -191,6 +242,8 @@ const CITY_SLOTS = [
   { key: 'bicycle', dx: -4.6, dz: 1.15, ry: 0.15, targetH: 1.05 },
   { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
   { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
+  { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2 },
+  { key: 'tree', dx: 8.0, dz: 9.0, ry: 2.4, targetH: 5.2 },
 ];
 
 // anchor: {x, z, heading (carro: fx=sin, fz=-cos), heightAt(x,z)}

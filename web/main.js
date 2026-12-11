@@ -539,7 +539,7 @@ let renderer = null;
     throw lastErr;
   }
 }
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -586,9 +586,9 @@ const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerH
 const sun = new THREE.DirectionalLight(0xfff1d6, 2.7);
 sun.position.set(800, 1200, -500);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -160; sun.shadow.camera.right = 160;
-sun.shadow.camera.top = 160; sun.shadow.camera.bottom = -160;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -140; sun.shadow.camera.right = 140;
+sun.shadow.camera.top = 140; sun.shadow.camera.bottom = -140;
 sun.shadow.camera.far = 3500;
 sun.shadow.bias = -0.0004;
 scene.add(sun); scene.add(sun.target);
@@ -1333,7 +1333,9 @@ function buildChunkProps(segs, group, cx, cz) {
     treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
   }
   const kit = getCityKit();
-  if (kit?.tree?.parts?.length && treeMats.length) {
+  // BK fora do instancing de bloco: árvore 16k tris × centenas de instâncias
+  // derrubava o FPS (medido em vídeo). Procedural barato aqui; BK só nos heróis.
+  if (false && kit?.tree?.parts?.length && treeMats.length) {
     // árvores do BlenderKit como fonte do instancing (geometria compartilhada)
     for (const part of kit.tree.parts) {
       const inst = new THREE.InstancedMesh(part.geometry, part.material, treeMats.length);
@@ -1377,7 +1379,7 @@ function buildChunkProps(segs, group, cx, cz) {
       lampSpots.push({ x: seg.ax + (seg.bx - seg.ax) * t + px * off, z: seg.az + (seg.bz - seg.az) * t + pz * off, px, pz });
     }
   }
-  if (kit?.lamp?.parts?.length && lampSpots.length) {
+  if (false && kit?.lamp?.parts?.length && lampSpots.length) { // idem: BK só nos heróis
     for (const part of kit.lamp.parts) {
       const inst = new THREE.InstancedMesh(part.geometry, part.material, lampSpots.length);
       inst.userData.kitShared = true;
@@ -1422,7 +1424,7 @@ function buildChunkProps(segs, group, cx, cz) {
     const flip = rnd() > 0.5 ? 1 : -1;
     parked.push({ x: p.x, z: p.z, yaw: yawOf(p.dirX * flip, p.dirZ * flip), color: PARK_COLORS[Math.floor(rnd() * PARK_COLORS.length)] });
   }
-  if (kit?.car?.parts?.length && parked.length) {
+  if (false && kit?.car?.parts?.length && parked.length) { // idem: carro BK (200k tris) só no tráfego, decimado
     // estacionados do BlenderKit (instanced por parte da malha, tom variado por instância)
     const tints = parked.map(() => 0.78 + rnd() * 0.34);
     for (const part of kit.car.parts) {
@@ -2118,7 +2120,7 @@ let postLevel = 2;
 let adaptEvals = 0, goodStreak = 0;
 function applyPostLevel(level) {
   postLevel = THREE.MathUtils.clamp(level, -1, 2);
-  const caps = { 2: 1.5, 1: 1.25, 0: 1.0, '-1': 1.5 };
+  const caps = { 2: 1.25, 1: 1.0, 0: 0.85, '-1': 1.25 };
   const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel]);
   renderer.setPixelRatio(cap);
   if (composer) {
@@ -3321,7 +3323,7 @@ const statsEl = document.getElementById('stats-line');
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min(clock.getDelta(), 0.08); // teto maior: a FPS baixo o jogo anda em câmera lenta
   if (carState && car) step(dt);
   if (composer && postLevel >= 0) composer.render();
   else renderer.render(scene, camera);
