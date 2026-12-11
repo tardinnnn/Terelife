@@ -2279,7 +2279,7 @@ async function init() {
   stats = new Stats();
   stats.showPanel = 0;
   stats.dom.style.cssText = 'position:fixed;left:16px;top:190px;z-index:12;';
-  document.body.appendChild(stats.dom);
+  stats.dom.style.display = 'none'; // HUD limpo: contador de FPS fora da tela
 
   if (!new URLSearchParams(location.search).has('sempos')) try {
     composer = new EffectComposer(renderer);
@@ -3188,7 +3188,7 @@ function stepCommon(dt) {
   streetTimer -= dt;
   if (streetTimer <= 0) {
     streetTimer = 0.18;
-    streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'Teresópolis';
+    streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'a cidade';
   }
   if (combat) combat.update(dt);
   if (npcManager) npcManager.update(dt, { x: focusX, z: focusZ, heading: focusHeading }, controlMode === 'foot');

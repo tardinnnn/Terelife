@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Teresópolis Open World — Protótipo Parte 1</title>
-  <link rel="stylesheet" href="./style.css?v=28" />
+  <title>Open World</title>
+  <link rel="stylesheet" href="./style.css?v=29" />
   <script type="importmap">
     {
       "imports": {
@@ -18,7 +18,7 @@
   <canvas id="game"></canvas>
 
   <div id="hud-top-left" class="panel">
-    <div class="game-name">TERESÓPOLIS<span>OPEN WORLD</span></div>
+    <div class="game-name"><span>OPEN WORLD</span></div>
     <div id="street-name">carregando a cidade…</div>
   </div>
 
@@ -28,16 +28,6 @@
   </div>
 
   <canvas id="minimap" width="220" height="220"></canvas>
-
-  <div id="hud-help" class="panel">
-    <strong>W A S D / setas</strong> dirigir &nbsp;·&nbsp; <strong>Espaço</strong> freio de mão<br />
-    <strong>C</strong> câmera &nbsp;·&nbsp; <strong>R</strong> voltar ao spawn<br>
-    <strong>F</strong> entrar/sair do carro · <strong>E</strong> interagir · <strong>Shift</strong> correr · a pé: <strong>A/D</strong> esterçam, <strong>S</strong> freia/ré, arrastar gira a câmera (ela volta pra trás do personagem)<br>
-    <strong>Mouse</strong> soco (segurar = forte) · <strong>K</strong> chute · <strong>L</strong> esquiva · <strong>botão direito</strong> bloquear<br>
-    <strong>Tab</strong> fixar alvo · <strong>1-4</strong> especiais · <strong>V</strong> arma · <strong>J/U/B</strong> comandos do Caramelo · <strong>H</strong> seguir/parar<br>
-    <strong>O</strong> personalizar avatar · <strong>N</strong> trocar personagem · <strong>P</strong> modo foto · <strong>T</strong> selfie · rodinha: zoom
-    <br><span id="stats-line">—</span>
-  </div>
 
   <div id="vital-bars">
     <div class="vb-row"><span>VIDA</span><div class="vb-track"><div id="vida-bar"></div></div></div>
@@ -91,8 +81,8 @@
 
   <div id="place-popup"><div class="pp-name"></div><div class="pp-cat"></div></div>
 
-  <div id="loading" class="panel">Carregando Teresópolis do OpenStreetMap…</div>
+  <div id="loading" class="panel">Carregando a cidade…</div>
 
-  <script type="module" src="./main.js?v=28"></script>
+  <script type="module" src="./main.js?v=29"></script>
 </body>
 </html>
