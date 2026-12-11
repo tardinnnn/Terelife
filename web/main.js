@@ -548,7 +548,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.82;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00011);
+scene.fog = new THREE.FogExp2(0xbfd9e8, 0.00007);
 
 // Céu físico (three/addons Sky); direção do sol compartilhada com a luz principal
 const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
@@ -701,6 +701,46 @@ let farGroundMat, coreGroundMat, coreGroundMesh;
   );
   coreGroundMesh.receiveShadow = true;
   scene.add(coreGroundMesh);
+}
+
+// Detalhe de grama perto da câmera: plano 70 m que segue o jogador (snap 10 m)
+// com textura fina — o chão base tem células de ~32 m e estica no primeiro plano.
+let detailGround = null;
+{
+  const alphaCanvas = document.createElement('canvas');
+  alphaCanvas.width = alphaCanvas.height = 256;
+  const actx = alphaCanvas.getContext('2d');
+  const grad = actx.createRadialGradient(128, 128, 40, 128, 128, 128);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(0.75, '#ffffff');
+  grad.addColorStop(1, '#000000');
+  actx.fillStyle = grad;
+  actx.fillRect(0, 0, 256, 256);
+  const alphaTex = new THREE.CanvasTexture(alphaCanvas);
+  const detailTex = grassTex.clone();
+  detailTex.repeat.set(20, 20);
+  detailTex.needsUpdate = true;
+  const dg = new THREE.PlaneGeometry(70, 70, 20, 20);
+  dg.rotateX(-Math.PI / 2);
+  detailGround = new THREE.Mesh(dg, new THREE.MeshStandardMaterial({
+    map: detailTex, alphaMap: alphaTex, transparent: true, depthWrite: false,
+    roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  }));
+  detailGround.frustumCulled = false;
+  detailGround.renderOrder = 1;
+  detailGround.userData.sx = Infinity;
+  scene.add(detailGround);
+}
+function updateDetailGround(sx, sz) {
+  detailGround.userData.sx = sx;
+  detailGround.userData.sz = sz;
+  const pa = detailGround.geometry.attributes.position;
+  for (let i = 0; i < pa.count; i++) {
+    pa.setY(i, terrainHeight(sx + pa.getX(i), sz + pa.getZ(i)) + 0.07);
+  }
+  pa.needsUpdate = true;
+  detailGround.position.set(sx, 0, sz);
+  detailGround.geometry.computeVertexNormals();
 }
 
 // --- Construção da cidade ---------------------------------------------------
@@ -1152,7 +1192,7 @@ function buildCar() {
 function buildFarTerrain() {
   if (!DEMFAR) return;
   const center = toWorld(-43.0, -22.60);
-  const W = 84000, H = 69000, SX = 200, SZ = 165; // metade dos tris (264k -> 66k): anel distante não precisa de grade fina
+  const W = 84000, H = 69000, SX = 260, SZ = 215; // ~112k tris: silhueta do DEM sem facetar em pirâmide
   const geo = new THREE.PlaneGeometry(W, H, SX, SZ);
   geo.rotateX(-Math.PI / 2);
   const pa = geo.attributes.position;
@@ -1306,6 +1346,49 @@ function rngFor(seed) {
   let s = seed >>> 0 || 1;
   return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
 }
+// Registro de copas pra colisão de câmera (grade espacial 12 m)
+const treeGrid = new Map();
+const chunkTreeSpots = new Map();
+const TREE_CELL = 12;
+function registerTreeSpots(key, spots) {
+  chunkTreeSpots.set(key, spots);
+  for (const s of spots) {
+    const ck = `${Math.floor(s.x / TREE_CELL)},${Math.floor(s.z / TREE_CELL)}`;
+    if (!treeGrid.has(ck)) treeGrid.set(ck, []);
+    treeGrid.get(ck).push(s);
+  }
+}
+function unregisterTreeSpots(key) {
+  const spots = chunkTreeSpots.get(key);
+  if (!spots) return;
+  chunkTreeSpots.delete(key);
+  const drop = new Set(spots);
+  for (const s of spots) {
+    const ck = `${Math.floor(s.x / TREE_CELL)},${Math.floor(s.z / TREE_CELL)}`;
+    const arr = treeGrid.get(ck);
+    if (arr) treeGrid.set(ck, arr.filter((o) => !drop.has(o)));
+  }
+}
+// Encurta o segmento olho->câmera quando ele cruza uma copa (0,12 = colado no jogador)
+function cameraTreeFraction(fx, fy, fz, tx, ty, tz) {
+  const dx = tx - fx, dy = ty - fy, dz = tz - fz;
+  const len = Math.hypot(dx, dy, dz);
+  const steps = Math.max(1, Math.ceil(len / 1.5));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const x = fx + dx * t, y = fy + dy * t, z = fz + dz * t;
+    const arr = treeGrid.get(`${Math.floor(x / TREE_CELL)},${Math.floor(z / TREE_CELL)}`);
+    if (!arr) continue;
+    for (const s of arr) {
+      if (y < s.y0 || y > s.y1) continue;
+      const ddx = x - s.x, ddz = z - s.z;
+      const rr = s.r * 0.8;
+      if (ddx * ddx + ddz * ddz < rr * rr) return Math.max(0.12, t - 0.15);
+    }
+  }
+  return 1;
+}
+
 function buildChunkProps(segs, group, cx, cz) {
   const drivable = segs.filter((s) => s.len > 3);
   if (!drivable.length) return;
@@ -1333,24 +1416,26 @@ function buildChunkProps(segs, group, cx, cz) {
     treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
   }
   const kit = getCityKit();
-  // BK fora do instancing de bloco: árvore 16k tris × centenas de instâncias
-  // derrubava o FPS (medido em vídeo). Procedural barato aqui; BK só nos heróis.
-  if (false && kit?.tree?.parts?.length && treeMats.length) {
-    // árvores do BlenderKit como fonte do instancing (geometria compartilhada)
+  if (kit?.tree?.parts?.length && treeMats.length) {
+    // Árvores BK DECIMADAS (~1-2k tris) instanciadas, teto de 36/bloco, sem sombra:
+    // visual semi-realista a custo suportável. O resto das vagas fica sem árvore.
+    const bkTrees = treeMats.slice(0, 36);
+    registerTreeSpots(chunkKey(cx, cz), bkTrees.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s })));
     for (const part of kit.tree.parts) {
-      const inst = new THREE.InstancedMesh(part.geometry, part.material, treeMats.length);
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, bkTrees.length);
       inst.userData.kitShared = true;
-      treeMats.forEach((it, i) => {
+      bkTrees.forEach((it, i) => {
         const m = new THREE.Matrix4().compose(
           new THREE.Vector3(it.x, it.y - 0.05, it.z),
           new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
           new THREE.Vector3(it.s * 0.95, it.s * 0.95, it.s * 0.95));
         inst.setMatrixAt(i, m);
       });
-      inst.castShadow = true;
+      inst.castShadow = false; // BK decimada sem sombra: custo sem ganho a essa escala
       group.add(inst);
     }
   } else if (treeMats.length) {
+    registerTreeSpots(chunkKey(cx, cz), treeMats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 1.2 * it.s, y1: it.y + 3.6 * it.s, r: 2.2 * it.s })));
     const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
     const canopyGeo = new THREE.IcosahedronGeometry(1.7, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.5, 0);
     const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }), treeMats.length);
@@ -1418,7 +1503,7 @@ function buildChunkProps(segs, group, cx, cz) {
   const PARK_COLORS = [0x8a8d90, 0x3d4c63, 0x6e1f1a, 0xd8d8d2, 0x22242a, 0x51624e, 0x7a5c2e, 0x36455a];
   for (let i = 0; i < 10; i++) {
     const seg = pickSeg();
-    if (!seg || seg.len < 18) continue;
+    if (!seg || seg.len < 18 || PATHS.includes(seg.highway) || (seg.width || 0) < 4.6) continue; // estacionado só em via veicular, na faixa
     const side = rnd() > 0.5 ? 1 : -1;
     const p = ptOn(seg, 0.08 + rnd() * 0.84, side * (seg.width / 2 - 1.05));
     const flip = rnd() > 0.5 ? 1 : -1;
@@ -1679,6 +1764,7 @@ function unloadChunk(key) {
   const ch = loadedChunks.get(key);
   if (!ch) return;
   DEMTILE_CACHE.delete(key);
+  unregisterTreeSpots(key);
   if (physics) {
     for (const col of buildingColliders.get(key) || []) physics.removeCollider(col);
     buildingColliders.delete(key);
@@ -1809,7 +1895,7 @@ function buildMiranteForest() {
   }
   if (!mats.length) return;
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
-  const canopyGeo = new THREE.IcosahedronGeometry(1.8, 0); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.8, 0);
+  const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 7); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
   const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), mats.length);
   const greens = [0x2e4d26, 0x3d5c33, 0x2a4626, 0x48683c, 0x36512e];
@@ -1824,6 +1910,7 @@ function buildMiranteForest() {
   trunks.castShadow = true;
   canopies.castShadow = false; // 3000 copas fora do mapa de sombra: custo sem ganho visual
   scene.add(trunks, canopies);
+  registerTreeSpots('mirante-forest', mats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.4 * it.s, r: 2.2 * it.s })));
 }
 
 function buildMiranteStructures() {
@@ -1950,11 +2037,13 @@ function buildDedo() {
       const n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
       const f = 1 + ((n - Math.floor(n)) - 0.5) * amt;
       pa.setX(i, x * f); pa.setZ(i, z * f);
+      const n2 = Math.sin(x * 3.71 + y * 5.31 + z * 9.17) * 43758.5453;
+      pa.setY(i, y + ((n2 - Math.floor(n2)) - 0.5) * amt * 42);
     }
     geo.computeVertexNormals();
     return geo;
   };
-  const skirt = new THREE.Mesh(jitter(new THREE.ConeGeometry(980, 430, 9), 0.1), forestMat);
+  const skirt = new THREE.Mesh(jitter(new THREE.ConeGeometry(980, 430, 14), 0.1), forestMat);
   skirt.position.y = -120 + 215;
   skirt.rotation.y = Math.PI / 4;
   skirt.scale.set(0.8, 1, 1.55);
@@ -1963,7 +2052,7 @@ function buildDedo() {
     [430, 880, 0], [350, 700, 540], [300, 560, -500], [255, 470, 1010],
   ];
   for (const [r, h, d] of peaks) {
-    const cone = new THREE.Mesh(jitter(new THREE.ConeGeometry(r, h, 7), 0.22), rockMat);
+    const cone = new THREE.Mesh(jitter(new THREE.ConeGeometry(r, h, 11), 0.34), rockMat);
     cone.position.set(0.7 * d, -120 + h / 2, 0.7 * d);
     cone.rotation.y = Math.PI / 4;
     cone.scale.set(0.82, 1, 1.45);
@@ -2350,6 +2439,19 @@ async function init() {
     }
     for (const child of [...bk.group.children]) car.group.add(child);
     car.wheels = [];
+    // tráfego já nascido com caixas vira BK também (os novos já nascem BK)
+    if (trafficManager) {
+      for (const tc of trafficManager.cars) {
+        const bk2 = makeCityKitCarMesh();
+        if (!bk2) break;
+        const old = tc.mesh.group;
+        bk2.group.position.copy(old.position);
+        bk2.group.rotation.copy(old.rotation);
+        trafficManager.scene.remove(old);
+        trafficManager.scene.add(bk2.group);
+        tc.mesh = bk2;
+      }
+    }
   }).catch(() => {});
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
@@ -2654,6 +2756,10 @@ function stepCar(dt) {
         }
       }
     }
+  }
+  {
+    const fr = cameraTreeFraction(carState.x, carY + 1.2, carState.z, desired.x, desired.y, desired.z);
+    if (fr < 1) desired.set(carState.x + (desired.x - carState.x) * fr, (carY + 1.2) + (desired.y - (carY + 1.2)) * fr, carState.z + (desired.z - carState.z) * fr);
   }
   camPos.lerp(desired, 1 - Math.exp(-dt * camRate));
   camera.position.copy(camPos);
@@ -3314,6 +3420,11 @@ function stepFoot(dt) {
       playerState.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
     );
     desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 0.8);
+    { // colisão com copas: encurta até sair da copa mais perto
+      const hx = playerState.x, hy = playerState.y + 1.6, hz = playerState.z;
+      const fr = cameraTreeFraction(hx, hy, hz, desired.x, desired.y, desired.z);
+      if (fr < 1) desired.set(hx + (desired.x - hx) * fr, hy + (desired.y - hy) * fr, hz + (desired.z - hz) * fr);
+    }
     camPos.lerp(desired, 1 - Math.exp(-dt * 10));
     camera.position.copy(camPos);
     camera.lookAt(playerState.x, playerState.y + 1.55, playerState.z);
@@ -3429,6 +3540,10 @@ function stepCommon(dt) {
   if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }
   minimapTimer -= dt;
   if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap({ x: focusX, z: focusZ, heading: focusHeading }); }
+  if (detailGround) {
+    const dsx = Math.round(focusX / 10) * 10, dsz = Math.round(focusZ / 10) * 10;
+    if (dsx !== detailGround.userData.sx || dsz !== detailGround.userData.sz) updateDetailGround(dsx, dsz);
+  }
 }
 
 let fpsFrames = 0, fpsTime = performance.now();

@@ -88,10 +88,52 @@ function decimateGeo(geo, cell) {
   return out;
 }
 
+// Decimação preservando UV (materiais com textura, ex.: árvore BK 16k tris).
+function decimateGeoUV(geo, cell) {
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const clusters = new Map();
+  const reps = [];
+  const remap = new Uint32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = (Math.floor(x / cell) + 1000) + (Math.floor(y / cell) + 1000) * 4096 + (Math.floor(z / cell) + 1000) * 16777216;
+    let idx = clusters.get(key);
+    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, n: 0 }); }
+    const rep = reps[idx];
+    rep.x += x; rep.y += y; rep.z += z;
+    if (uv) { rep.u += uv.getX(i); rep.v += uv.getY(i); }
+    rep.n++;
+    remap[i] = idx;
+  }
+  const positions = new Float32Array(reps.length * 3);
+  const uvs = new Float32Array(reps.length * 2);
+  reps.forEach((rep, i) => {
+    positions[i * 3] = rep.x / rep.n;
+    positions[i * 3 + 1] = rep.y / rep.n;
+    positions[i * 3 + 2] = rep.z / rep.n;
+    uvs[i * 2] = rep.u / rep.n;
+    uvs[i * 2 + 1] = rep.v / rep.n;
+  });
+  const indices = [];
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+    if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  out.setIndex(indices);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
 // Assa as malhas de um GLB num conjunto de partes {geometry, material} com origem
 // na base/centro, escala uniforme pro alvo (altura ou comprimento) e — no modo
 // comprimento — comprimento alinhado no eixo Z (convenção dos carros do jogo).
-function bakeParts(scene, target, byLength = false) {
+function bakeParts(scene, target, byLength = false, decimateCell = 0) {
   const root = scene.clone(true);
   root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   root.updateMatrixWorld(true);
@@ -162,7 +204,14 @@ function bakeParts(scene, target, byLength = false) {
     const mergedGeo = norm.length > 1 ? mergeGeometries(norm, false) : norm[0];
     if (mergedGeo) merged.push({ geometry: mergedGeo, material });
   }
-  return { parts: merged.length ? merged : parts, rawScene: scene, heightM: byLength ? size.y * k : target, lengthM: byLength ? target : Math.max(size.x, size.z) * k };
+  let finalParts = merged.length ? merged : parts;
+  if (decimateCell > 0) {
+    finalParts = finalParts.map((p) => {
+      const tris = (p.geometry.index ? p.geometry.index.count : p.geometry.attributes.position.count) / 3;
+      return tris > 1800 ? { geometry: decimateGeoUV(p.geometry, decimateCell), material: p.material } : p;
+    });
+  }
+  return { parts: finalParts, rawScene: scene, heightM: byLength ? size.y * k : target, lengthM: byLength ? target : Math.max(size.x, size.z) * k };
 }
 
 let cityKit = null;
@@ -187,7 +236,7 @@ export async function loadCityKit() {
             const gltf = await loader.loadAsync(`./assets/blendkit/${entry.file}`);
             const byLength = key === 'car';
             const target = entry.targetLen || entry.targetH || 1;
-            kit[key] = bakeParts(gltf.scene, target, byLength);
+            kit[key] = bakeParts(gltf.scene, target, byLength, entry.decimate || 0);
           } catch {
             // peça faltando: o jogo cai pro procedural dela
           }
