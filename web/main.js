@@ -1358,9 +1358,12 @@ function cameraTreeFraction(fx, fy, fz, tx, ty, tz) {
     if (!arr) continue;
     for (const s of arr) {
       if (y < s.y0 || y > s.y1) continue;
+      // personagem já está sob esta copa: ignorar (senão a câmera cola nele pra sempre)
+      const hdx = fx - s.x, hdz = fz - s.z;
+      if (hdx * hdx + hdz * hdz < (s.r * 0.8) ** 2) continue;
       const ddx = x - s.x, ddz = z - s.z;
-      const rr = s.r * 0.8;
-      if (ddx * ddx + ddz * ddz < rr * rr) return Math.max(0.12, t - 0.15);
+      const rr = s.r * 0.55;
+      if (ddx * ddx + ddz * ddz < rr * rr) return Math.max(0.35, t - 0.15);
     }
   }
   return 1;
@@ -1929,7 +1932,7 @@ function buildMiranteForest() {
   trunks.castShadow = true;
   canopies.castShadow = false; // 3000 copas fora do mapa de sombra: custo sem ganho visual
   scene.add(trunks, canopies);
-  registerTreeSpots('mirante-forest', mats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.4 * it.s, r: 2.2 * it.s })));
+  registerTreeSpots('mirante-forest', mats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.4 * it.s, r: 1.6 * it.s })));
 }
 
 function buildMiranteStructures() {
@@ -2849,6 +2852,9 @@ function stepCar(dt) {
   {
     const fr = cameraTreeFraction(carState.x, carY + 1.2, carState.z, desired.x, desired.y, desired.z);
     if (fr < 1) desired.set(carState.x + (desired.x - carState.x) * fr, (carY + 1.2) + (desired.y - (carY + 1.2)) * fr, carState.z + (desired.z - carState.z) * fr);
+    const ddx = desired.x - carState.x, ddy = desired.y - (carY + 1.2), ddz = desired.z - carState.z;
+    const dLen = Math.hypot(ddx, ddy, ddz);
+    if (dLen < 2.5 && dLen > 1e-4) desired.set(carState.x + ddx * (2.5 / dLen), (carY + 1.2) + ddy * (2.5 / dLen), carState.z + ddz * (2.5 / dLen));
   }
   camPos.lerp(desired, 1 - Math.exp(-dt * camRate));
   camera.position.copy(camPos);
@@ -3707,10 +3713,13 @@ function stepFoot(dt) {
       playerState.z + Math.cos(camYaw) * Math.cos(camPitch) * dist
     );
     desired.y = Math.max(desired.y, terrainHeight(desired.x, desired.z) + 0.8);
-    { // colisão com copas: encurta até sair da copa mais perto
+    { // colisão com copas: encurta até sair da copa mais perto (com piso de distância)
       const hx = playerState.x, hy = playerState.y + 1.6, hz = playerState.z;
       const fr = cameraTreeFraction(hx, hy, hz, desired.x, desired.y, desired.z);
       if (fr < 1) desired.set(hx + (desired.x - hx) * fr, hy + (desired.y - hy) * fr, hz + (desired.z - hz) * fr);
+      const ddx = desired.x - hx, ddy = desired.y - hy, ddz = desired.z - hz;
+      const dLen = Math.hypot(ddx, ddy, ddz);
+      if (dLen < 1.4 && dLen > 1e-4) desired.set(hx + ddx * (1.4 / dLen), hy + ddy * (1.4 / dLen), hz + ddz * (1.4 / dLen));
     }
     camPos.lerp(desired, 1 - Math.exp(-dt * 10));
     camera.position.copy(camPos);
