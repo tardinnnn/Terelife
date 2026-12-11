@@ -509,14 +509,35 @@ function pbrParams(set, fallbackMap) {
 }
 
 // --- Cena, céu, luz --------------------------------------------------------
-const canvas = document.getElementById('game');
+let canvas = document.getElementById('game');
 let renderer = null;
-try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-} catch (e) {
-  const el = document.getElementById('loading');
-  if (el) el.textContent = 'WebGL indisponível neste navegador/dispositivo. Feche outras abas, recarregue (F5) e tente no PC com Chrome/Edge atualizado.';
-  throw e;
+{
+  // Tenta do mais capaz pro mais leve, sempre num canvas novo (canvas que
+  // falhou em criar contexto fica inutilizável pros próximos attempts).
+  const attempts = [
+    { antialias: true },
+    { antialias: false, failIfMajorPerformanceCaveat: false },
+    { antialias: false, failIfMajorPerformanceCaveat: false, powerPreference: 'low-power' },
+  ];
+  let lastErr = null;
+  for (const opts of attempts) {
+    try {
+      const c = document.createElement('canvas');
+      c.id = 'game';
+      const r = new THREE.WebGLRenderer({ canvas: c, ...opts });
+      if (canvas.parentNode) canvas.parentNode.replaceChild(c, canvas);
+      canvas = c;
+      renderer = r;
+      break;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!renderer) {
+    const el = document.getElementById('loading');
+    if (el) el.textContent = 'WebGL indisponível neste navegador/dispositivo. Feche outras abas, recarregue (F5) e tente no PC com Chrome/Edge atualizado.';
+    throw lastErr;
+  }
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
