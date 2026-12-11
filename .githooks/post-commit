@@ -1,0 +1,4 @@
+#!/bin/sh
+# Publica todo commit automaticamente no GitHub (regra do projeto).
+# Ativar neste clone:  git config core.hooksPath .githooks
+git push origin HEAD >> .git/push.log 2>&1 || true
