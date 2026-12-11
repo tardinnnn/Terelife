@@ -1286,14 +1286,21 @@ function redisplaceCoreRect(cx, cz, recompute = true) {
   pa.needsUpdate = true;
   if (recompute) coreGroundMesh.geometry.computeVertexNormals();
 }
+let namedRebuildTimer = null;
 function rebuildNamedAndMinimap() {
-  namedSegments.length = 0;
-  minimapSegments.length = 0;
-  for (const ch of loadedChunks.values()) {
-    for (const s of ch.segs) minimapSegments.push([s.ax, s.az, s.bx, s.bz]);
-    for (const ns of ch.named) namedSegments.push(ns);
-  }
-  renderMinimapBase();
+  // Debounce: rebuild varre todos os blocos + redesenha o minimapa; chamado a
+  // cada load/unload, virava spike constante dirigindo. 1,2 s de atraso é invisível.
+  if (namedRebuildTimer) return;
+  namedRebuildTimer = setTimeout(() => {
+    namedRebuildTimer = null;
+    namedSegments.length = 0;
+    minimapSegments.length = 0;
+    for (const ch of loadedChunks.values()) {
+      for (const s of ch.segs) minimapSegments.push([s.ax, s.az, s.bx, s.bz]);
+      for (const ns of ch.named) namedSegments.push(ns);
+    }
+    renderMinimapBase();
+  }, 1200);
 }
 function rngFor(seed) {
   let s = seed >>> 0 || 1;
@@ -1537,6 +1544,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     if (existing.mode === mode || existing.mode === 'full') return;
     unloadChunk(key); // simple -> full: recarrega completo
   }
+  if (pendingChunks.size >= 6) return; // teto de concorrência: rajada ao cruzar fronteira vira spike de build
   pendingChunks.add(key);
   try {
     const data = await fetchChunkData(cx, cz);
@@ -2032,8 +2040,12 @@ function findSpawn() {
 function nearestStreetLabel(x, z) {
   let bestDist = Infinity, bestLabel = null;
   for (const s of namedSegments) {
+    // rejeição rápida pela caixa do segmento (a maioria está longe)
+    if (x < Math.min(s.ax, s.bx) - 40 || x > Math.max(s.ax, s.bx) + 40 ||
+        z < Math.min(s.az, s.bz) - 40 || z > Math.max(s.az, s.bz) + 40) continue;
     const r = closestOnSegment(x, z, s.ax, s.az, s.bx, s.bz);
     if (r.dist < bestDist) { bestDist = r.dist; bestLabel = s.label; }
+    if (bestDist < 2) break;
   }
   return bestDist < 40 ? bestLabel : null;
 }
@@ -2149,11 +2161,15 @@ let rocketboxRig = null; // {rig, holder, baseScale, id} do avatar Rocketbox do 
 let pedTemplates = []; // modelos Rocketbox prontos pra clonar nos pedestres
 let charSelectOpen = false, charPreviewId = null, charLoadToken = 0, previewYaw = 0;
 let previewX = 0, previewY = 0, previewZ = 0; // palco da prévia (longe do carro do spawn)
-let roadGraph = null, roadGraphDirty = true;
+let roadGraph = null, roadGraphDirty = true, roadGraphBuiltAt = 0;
 function getRoadGraph() {
-  if (roadGraphDirty) {
+  // throttle: dirigir streama bloco toda hora — rebuild completo a cada vez
+  // vira spike; grafo de até 2 s atrás serve pro tráfego/pedestres
+  const now = performance.now();
+  if (roadGraphDirty && (!roadGraph || now - roadGraphBuiltAt > 2000)) {
     roadGraph = buildRoadGraph(loadedChunks);
     roadGraphDirty = false;
+    roadGraphBuiltAt = now;
   }
   return roadGraph;
 }
@@ -3268,7 +3284,7 @@ function stepCommon(dt) {
   speedEl.textContent = String(Math.round(Math.abs(controlMode === 'car' ? carState.speed : playerState.speedNow) * 3.6));
   streetTimer -= dt;
   if (streetTimer <= 0) {
-    streetTimer = 0.18;
+    streetTimer = 0.5;
     streetEl.textContent = nearestStreetLabel(focusX, focusZ) || 'a cidade';
   }
   if (combat) combat.update(dt);
