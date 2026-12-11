@@ -179,7 +179,7 @@ export function buildPlayerMesh(appearance = {}) {
 }
 
 export function createPlayerState(x, z, y, heading) {
-  return { x, z, y, heading, vy: 0, grounded: true, crouch: false, walkPhase: 0, speedNow: 0 };
+  return { x, z, y, heading, vy: 0, grounded: true, crouch: false, walkPhase: 0, speedNow: 0, vel: 0, steer: 0 };
 }
 
 // Movimento do jogador. Com integrate=true, move o estado direto (fallback sem Rapier).
@@ -248,6 +248,72 @@ export function updatePlayer(st, dt, input, camYaw, groundAt, attributes, integr
     st.grounded = false;
   }
 
+  st.walkPhase += speedNow * dt * 1.9;
+  st.speedNow = speedNow;
+  const swing = speedNow > 0 ? Math.sin(st.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0;
+  return { swing, sprinting, dodging, move };
+}
+
+// Movimento a pé espelhando o carro (stepCar): W acelera com taper até o teto,
+// S freia forte e depois engata ré, arrasto rola até parar, A/D esterçam com
+// suavização e o ângulo máximo cai com a velocidade; o heading gira por
+// v/L·tan(esterço). Heading do personagem: forward = (-sin, -cos), então
+// esterço pra esquerda (A=+1) AUMENTA o heading (sinal oposto ao do carro,
+// cuja convenção de heading é refletida). Usado sem alvo travado.
+export function updatePlayerDrive(st, dt, input, groundAt, attributes, integrate = true) {
+  st.vel ??= 0;
+  st.steer ??= 0;
+  const throttle = (input.f ? 1 : 0) - (input.b ? 1 : 0);
+  const steerIn = (input.l ? 1 : 0) - (input.r ? 1 : 0); // A=+1 (esquerda), D=-1
+  const sprinting = input.sprint && throttle > 0 && attributes.stamina > 1 && !input.crouch;
+  const dodging = !!(input.dodge && attributes.stamina >= 20);
+  if (dodging) attributes.stamina = Math.max(0, attributes.stamina - 20);
+  else if (sprinting && st.vel > 1) attributes.stamina = Math.max(0, attributes.stamina - 20 * dt);
+  else attributes.stamina = Math.min(100, attributes.stamina + 14 * dt);
+
+  const maxF = input.crouch ? 2.3 : (sprinting ? 8.0 : 4.6);
+  if (throttle > 0) st.vel += 9 * dt * (1 - Math.max(0, st.vel) / maxF); // taper igual ao do carro
+  else if (throttle < 0) st.vel += (st.vel > 0.5 ? -14 : -5) * dt; // freio, depois ré
+  st.vel -= st.vel * (input.block ? 2.4 : 0.9) * dt; // arrasto (bloqueio = freio de mão)
+  if (dodging) st.vel += st.vel < -0.5 ? -3.2 : 5.2; // impulso do rolar
+  st.vel = THREE.MathUtils.clamp(st.vel, -2.6, 9.5);
+  if (Math.abs(st.vel) < 0.08 && throttle === 0 && !dodging) st.vel = 0;
+
+  const maxSteer = 0.45 / (1 + Math.abs(st.vel) * 0.05);
+  st.steer += (steerIn * maxSteer - st.steer) * Math.min(1, dt * 9);
+  if (Math.abs(st.vel) > 0.05) {
+    st.heading += (st.vel / 1.3) * Math.tan(st.steer) * dt;
+    while (st.heading > Math.PI) st.heading -= 2 * Math.PI;
+    while (st.heading < -Math.PI) st.heading += 2 * Math.PI;
+  }
+
+  const fx = -Math.sin(st.heading), fz = -Math.cos(st.heading);
+  const move = { x: fx * st.vel * dt, z: fz * st.vel * dt };
+  if (integrate) {
+    st.x = THREE.MathUtils.clamp(st.x + move.x, -16000, 16000);
+    st.z = THREE.MathUtils.clamp(st.z + move.z, -16000, 16000);
+    const gy = groundAt(st.x, st.z);
+    if (input.jump && st.grounded) {
+      st.vy = 4.6;
+      st.grounded = false;
+    }
+    if (!st.grounded || st.vy > 0) {
+      st.vy -= 12 * dt;
+      st.y += st.vy * dt;
+      if (st.y <= gy) {
+        st.y = gy;
+        st.vy = 0;
+        st.grounded = true;
+      }
+    } else {
+      st.y = gy;
+    }
+  } else if (input.jump && st.grounded) {
+    st.vy = 4.6;
+    st.grounded = false;
+  }
+
+  const speedNow = Math.abs(st.vel);
   st.walkPhase += speedNow * dt * 1.9;
   st.speedNow = speedNow;
   const swing = speedNow > 0 ? Math.sin(st.walkPhase) * 0.55 * Math.min(1, speedNow / 4) : 0;

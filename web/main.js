@@ -13,7 +13,7 @@ import { events } from './src/core/events.js';
 import { gameState } from './src/core/state.js';
 import { SAVE, persistSave } from './src/core/save.js';
 import { gameClock } from './src/core/time.js';
-import { buildPlayerMesh, createPlayerState, updatePlayer } from './src/player/player.js';
+import { buildPlayerMesh, createPlayerState, updatePlayer, updatePlayerDrive } from './src/player/player.js';
 import { NpcManager } from './src/npc/npc.js';
 import { CombatSystem } from './src/combat/combat.js';
 import { TrafficManager } from './src/world/traffic.js';
@@ -26,6 +26,7 @@ import {
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
 import { StorefrontManager } from './src/world/storefront.js';
+import { loadBlendkitProps } from './src/world/blendkitProps.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.17.3/rapier.es.js';
 
 // ---------------------------------------------------------------------------
@@ -2156,6 +2157,12 @@ async function init() {
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
   car.group.rotation.y = -carState.heading;
+  // props BlenderKit (glTF) no Mirante — só com ?blendkit (assets via tools/blenderkit_fetch.py)
+  if (location.search.includes('blendkit')) {
+    loadBlendkitProps(scene, { x: carState.x, z: carState.z, heading: carState.heading, heightAt })
+      .then((n) => console.log(`[blendkit] ${n} props no Mirante`))
+      .catch(() => {});
+  }
   // personagem a pé (Fase 1): nasce ao lado do carro, no terraço do Mirante
   player = buildPlayerMesh(SAVE.player.appearance);
   scene.add(player.group);
@@ -2300,7 +2307,7 @@ window.addEventListener('keydown', (e) => {
       playerState.x = spawn.x - fx0 * 3.0;
       playerState.z = spawn.z - fz0 * 3.0;
       playerState.y = terrainHeight(playerState.x, playerState.z);
-      playerState.vy = 0;
+      playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
       playerState.heading = Math.atan2(-fx0, -fz0);
     }
     controlMode = 'foot';
@@ -2746,7 +2753,7 @@ function openCharSelect() {
   const el = document.getElementById('char-select');
   if (el) el.style.display = 'flex';
   gameState.set('menu');
-  playerState.vy = 0;
+  playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
   playerState.y = terrainHeight(playerState.x, playerState.z);
   previewYaw = playerState.heading;
   // palco um pouco atrás do jogador, longe do carro (a câmera orbita a 3,1 m)
@@ -2926,7 +2933,7 @@ function damagePlayer(dmg) {
     playerState.x = carState.x - fx * 3.0;
     playerState.z = carState.z - fz * 3.0;
     playerState.y = terrainHeight(playerState.x, playerState.z);
-    playerState.vy = 0;
+    playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
     if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
   }
 }
@@ -2960,7 +2967,12 @@ function stepFoot(dt) {
   input.block = !!(combat && combat.blocking);
   input.dodge = dodgeQueued;
   dodgeQueued = false;
-  const res = updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes, !physics);
+  // Sem alvo travado: direção estilo carro (acelera/esterça/visão traseira).
+  // Com lock-on: strafe de combate relativo à câmera (updatePlayer).
+  const locked = !!(combat && combat.lockTarget && combat.validLock());
+  const res = locked
+    ? updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes, !physics)
+    : updatePlayerDrive(playerState, dt, input, terrainHeight, SAVE.player.attributes, !physics);
   if (physics && playerBody && playerCollider) {
     playerState.vy -= 12 * dt;
     playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
@@ -3028,6 +3040,15 @@ function stepFoot(dt) {
     camera.lookAt(playerState.x, headY, playerState.z);
     camPos.copy(camera.position);
   } else {
+    if (!locked) {
+      // visão traseira: a câmera persegue o heading (atrás do personagem,
+      // como atrás do carro); arrastar desvia por um instante e ela volta.
+      let diff = playerState.heading - camYaw;
+      while (diff > Math.PI) diff -= 2 * Math.PI;
+      while (diff < -Math.PI) diff += 2 * Math.PI;
+      const rate = Math.abs(playerState.vel || 0) > 0.4 ? 4.2 : 1.1;
+      camYaw += diff * (1 - Math.exp(-dt * rate));
+    }
     const dist = footCamDist;
     const desired = new THREE.Vector3(
       playerState.x + Math.sin(camYaw) * Math.cos(camPitch) * dist,
@@ -3071,7 +3092,7 @@ function toggleVehicle() {
     playerState.x = carState.x - fx * 3.0;
     playerState.z = carState.z - fz * 3.0;
     playerState.y = terrainHeight(playerState.x, playerState.z);
-    playerState.vy = 0;
+    playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
     playerState.heading = Math.atan2(-fx, -fz);
     carState.speed *= 0.3;
     if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);

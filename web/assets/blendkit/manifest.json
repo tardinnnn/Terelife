@@ -1,0 +1,31 @@
+{
+  "props": [
+    {
+      "id": "cafe-chair",
+      "slot": "cafeChair",
+      "name": "Cafe Chair",
+      "license": "royalty_free",
+      "sourceUrl": "https://www.blendkit.com/api/v1/assets/60b6aee8-549c-46c8-8936-2d819e76d48b/",
+      "assetBaseId": "ef1eac01-c127-4526-93b0-10154c22627a",
+      "downloaded": false
+    },
+    {
+      "id": "blu-dot-apt-cafe-table---round",
+      "slot": "cafeTable",
+      "name": "Apt Cafe Table - Round",
+      "license": "royalty_free",
+      "sourceUrl": "https://www.blendkit.com/api/v1/assets/bc8a9224-b275-433b-8ff7-12eb2af0d999/",
+      "assetBaseId": "4aafb900-c6e8-4dac-918a-9671d07a7848",
+      "downloaded": false
+    },
+    {
+      "id": "street-lamp",
+      "slot": "streetLamp",
+      "name": "Street lamp",
+      "license": "royalty_free",
+      "sourceUrl": "https://www.blendkit.com/api/v1/assets/eafdf1a1-0e65-4256-95d2-5319514cd77e/",
+      "assetBaseId": "58ed8a12-f81f-4f24-ba5b-de43e1d6baf8",
+      "downloaded": false
+    }
+  ]
+}
