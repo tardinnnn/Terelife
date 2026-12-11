@@ -25,7 +25,7 @@ import {
   ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips,
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
-import { StorefrontManager } from './src/world/storefront.js';
+import { StorefrontManager, fictionalBrandName } from './src/world/storefront.js';
 import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh } from './src/world/blendkitProps.js';
 import RAPIER from './vendor/rapier.es.js';
 
@@ -1152,7 +1152,7 @@ function buildCar() {
 function buildFarTerrain() {
   if (!DEMFAR) return;
   const center = toWorld(-43.0, -22.60);
-  const W = 84000, H = 69000, SX = 400, SZ = 330;
+  const W = 84000, H = 69000, SX = 200, SZ = 165; // metade dos tris (264k -> 66k): anel distante não precisa de grade fina
   const geo = new THREE.PlaneGeometry(W, H, SX, SZ);
   geo.rotateX(-Math.PI / 2);
   const pa = geo.attributes.position;
@@ -1733,7 +1733,7 @@ function registerPlaceClick() {
     if (hits.length && hits[0].index !== undefined && hits[0].object.userData.features) {
       const f = hits[0].object.userData.features[hits[0].index];
       if (f) {
-        popup.querySelector('.pp-name').textContent = f.properties.name;
+        popup.querySelector('.pp-name').textContent = fictionalBrandName(f.properties.name);
         popup.querySelector('.pp-cat').textContent = `${f.properties.category} • ${f.properties.sources.join(' + ')}`;
         popup.style.display = 'block';
         shown = true;
@@ -2117,12 +2117,12 @@ let composer = null;
 let bloomPass = null;
 // Qualidade adaptativa do pós: 2=full (GTAO+bloom, DPR≤1.5), 1=sem bloom (DPR≤1.25),
 // 0=só grade de cor (DPR 1.0), -1=render direto (o modo ?sempos)
-let postLevel = 1; // começa sem bloom; o adaptativo sobe se o FPS folgar
+let postLevel = 0; // começa só na grade de cor; o adaptativo sobe GTAO/bloom se folgar
 let lastFps = 0, diagOpen = false, diagTimer = null, diagTraffic = true;
 let adaptEvals = 0, goodStreak = 0;
 function applyPostLevel(level) {
   postLevel = THREE.MathUtils.clamp(level, -1, 2);
-  const caps = { 2: 1.25, 1: 1.0, 0: 0.85, '-1': 1.25 };
+  const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
   const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel]);
   renderer.setPixelRatio(cap);
   if (composer) {
@@ -3051,7 +3051,7 @@ function carameloBond() {
 
 function showPlacePopup(name, cat) {
   const popup = document.getElementById('place-popup');
-  popup.querySelector('.pp-name').textContent = name;
+  popup.querySelector('.pp-name').textContent = fictionalBrandName(name);
   popup.querySelector('.pp-cat').textContent = cat;
   popup.style.display = 'block';
 }
@@ -3374,7 +3374,7 @@ function interactNearest() {
   }
   const popup = document.getElementById('place-popup');
   if (best) {
-    popup.querySelector('.pp-name').textContent = best.properties.name;
+    popup.querySelector('.pp-name').textContent = fictionalBrandName(best.properties.name);
     popup.querySelector('.pp-cat').textContent = `${best.properties.category} • ${best.properties.sources.join(' + ')}`;
     popup.style.display = 'block';
     events.emit('player:interact', { type: 'place', place: best.properties, distance: bestD });

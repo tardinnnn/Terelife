@@ -7,6 +7,25 @@ import * as THREE from 'three';
 // pra rua mais próxima.
 const POOL_SIZE = 10;
 
+// Marcas reais viram nomes fictícios (GDD 1.1): vale pra fachada e pros popups.
+const BRAND_MAP = [
+  [/shell/i, 'Posto Serrano'],
+  [/ipiranga/i, 'Posto Colina'],
+  [/petrobr[aá]s/i, 'Posto Serra Azul'],
+  [/\bale\b/i, 'Posto Vale'],
+  [/subway/i, 'Sanduíche Express'],
+  [/mc\s?donald/i, 'Lanche Feliz'],
+  [/burger king/i, 'Rei do Lanche'],
+  [/starbucks/i, 'Café Serra'],
+  [/drogasil/i, 'Farmácia Serra'],
+  [/raia\b/i, 'Farmácia Raio'],
+];
+export function fictionalBrandName(name) {
+  if (!name) return name;
+  for (const [re, repl] of BRAND_MAP) if (re.test(name)) return repl;
+  return name;
+}
+
 function hashStr(s) {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
@@ -27,6 +46,7 @@ function seededRand(seed) {
 const texCache = new Map();
 
 export function storefrontTexture(name, category) {
+  name = fictionalBrandName(name);
   const key = `${name}|${category}`;
   if (texCache.has(key)) return texCache.get(key);
   const c = document.createElement('canvas');
@@ -82,7 +102,7 @@ export function storefrontTexture(name, category) {
   x.textAlign = 'center';
   x.textBaseline = 'middle';
   let label = name || 'LOJA';
-  while (x.measureText(label).width > 470 && label.length > 4) label = label.slice(0, -2);
+  while (x.measureText(label).width > 420 && label.length > 4) label = label.slice(0, -2);
   x.fillText(label, 256, 24);
   x.font = '600 13px "Segoe UI", sans-serif';
   x.fillStyle = 'rgba(255,255,255,0.75)';
@@ -94,6 +114,22 @@ export function storefrontTexture(name, category) {
   x.fillRect(0, 248, 512, 8);
   for (const mx of [8, 128, 256, 384, 498]) x.fillRect(mx, 56, 7, 192);
   x.fillRect(0, 0, 6, 256); x.fillRect(506, 0, 6, 256);
+  // parede de alvenaria ao redor da vitrine: a fachada vira frente de prédio,
+  // não pôster flutuante (bordas de tijolo + rodapé escuro)
+  x.fillStyle = '#8d8175';
+  x.fillRect(0, 0, 512, 20); x.fillRect(0, 236, 512, 20);
+  x.fillRect(0, 0, 34, 256); x.fillRect(478, 0, 34, 256);
+  x.strokeStyle = 'rgba(60,48,38,0.5)';
+  x.lineWidth = 2;
+  for (let by = 10; by < 256; by += 12) {
+    x.beginPath(); x.moveTo(0, by); x.lineTo(34, by); x.moveTo(478, by); x.lineTo(512, by); x.stroke();
+  }
+  for (let bx = 12; bx < 512; bx += 34) {
+    x.beginPath(); x.moveTo(bx, 0); x.lineTo(bx, 20); x.moveTo(bx, 236); x.lineTo(bx, 256); x.stroke();
+  }
+  x.fillStyle = '#6d6055';
+  x.fillRect(0, 244, 512, 12);
+
   // reflexo de vidro suave
   const glare = x.createLinearGradient(0, 0, 512, 256);
   glare.addColorStop(0, 'rgba(255,255,255,0.10)');
@@ -123,7 +159,7 @@ export class StorefrontManager {
     this.deps = deps; // {terrainHeight, segsNear(x,z), featuresNear(x,z,r) -> [{name,category,x,z}]}
     this.refreshTimer = 0;
     this.key = '';
-    const geo = new THREE.PlaneGeometry(7, 3.2);
+    const geo = new THREE.PlaneGeometry(9, 4);
     this.planes = [];
     for (let i = 0; i < POOL_SIZE; i++) {
       const mat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.05 });
@@ -143,20 +179,22 @@ export class StorefrontManager {
     const segs = this.deps.segsNear(focus.x, focus.z);
     let used = 0;
     for (const f of feats) {
-      let best = null, bestD = 40;
+      let best = null, bestD = 40, bestSeg = null;
       for (const seg of segs) {
         const p = closestPointOnSeg(seg, f.x, f.z);
         const d = Math.hypot(p.x - f.x, p.z - f.z);
-        if (d < bestD) { bestD = d; best = p; }
+        if (d < bestD) { bestD = d; best = p; bestSeg = seg; }
       }
-      if (!best) continue;
-      // encosta a fachada entre o ponto do lugar e a rua, de frente pra rua
-      const pull = Math.min(6, bestD * 0.5);
+      if (!best || !bestSeg) continue;
+      // fachada na linha da calçada (borda do asfalto, lado do prédio), nunca no
+      // leito da rua; longe demais do lugar (>14 m) não desenha — nada flutuando
       const vx = f.x - best.x, vz = f.z - best.z;
       const vl = Math.hypot(vx, vz) || 1;
-      const px = f.x - (vx / vl) * pull;
-      const pz = f.z - (vz / vl) * pull;
-      const y = this.deps.terrainHeight(px, pz) + 1.65;
+      const edgeOff = (bestSeg.width || 6) / 2 + 0.35;
+      const px = best.x + (vx / vl) * edgeOff;
+      const pz = best.z + (vz / vl) * edgeOff;
+      if (Math.hypot(f.x - px, f.z - pz) > 14) continue;
+      const y = this.deps.terrainHeight(px, pz) + 2.0;
       const mesh = this.planes[used++];
       mesh.position.set(px, y, pz);
       mesh.lookAt(best.x, y, best.z);
