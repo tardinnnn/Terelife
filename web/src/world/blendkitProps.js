@@ -258,7 +258,7 @@ export async function loadCityKit() {
 export function getTreeLODParts() {
   const tree = cityKit?.tree;
   if (!tree?.parts?.length) return null;
-  const lod1 = tree.parts.map((p) => ({ geometry: decimateGeoUV(p.geometry, 0.45), material: p.material }));
+  const lod1 = tree.parts.map((p) => ({ geometry: decimateGeoUV(p.geometry, 0.6), material: p.material }));
   return { lod0: tree.parts, lod1 };
 }
 
@@ -309,8 +309,44 @@ export function makeCityKitCarMesh() {
   return { group, wheels: [] };
 }
 
+// Funde as malhas do prop por material (carrinho BK tem ~30 meshes → ~4):
+// menos draw calls nos props estáticos do Mirante.
+function mergeStaticScene(src) {
+  const root = src.clone(true);
+  root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+  root.updateMatrixWorld(true);
+  const byMat = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    let geo = o.geometry.clone();
+    geo.applyMatrix4(o.matrixWorld);
+    geo = geo.index ? geo.toNonIndexed() : geo;
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!byMat.has(mat)) byMat.set(mat, []);
+    byMat.get(mat).push(geo);
+  });
+  const group = new THREE.Group();
+  for (const [mat, geos] of byMat) {
+    const hasUv = geos.every((g) => g.attributes.uv);
+    for (const g of geos) {
+      for (const a of Object.keys(g.attributes)) {
+        if (!['position', 'normal'].includes(a) && !(hasUv && a === 'uv')) delete g.attributes[a];
+      }
+      if (hasUv && !g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      if (!g.attributes.normal) g.computeVertexNormals();
+    }
+    const mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+    if (mergedGeo) {
+      const m = new THREE.Mesh(mergedGeo, mat);
+      m.castShadow = true;
+      group.add(m);
+    }
+  }
+  return group;
+}
+
 function normalizedClone(src, targetH) {
-  const obj = src.clone(true);
+  const obj = mergeStaticScene(src);
   obj.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3());

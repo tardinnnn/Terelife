@@ -543,6 +543,7 @@ let renderer = null;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false; // atualizado em fatias no animate (throttle)
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1166,7 +1167,7 @@ function buildCar() {
 function buildFarTerrain() {
   if (!DEMFAR) return;
   const center = toWorld(-43.0, -22.60);
-  const W = 84000, H = 69000, SX = 260, SZ = 215; // ~112k tris: silhueta do DEM sem facetar em pirâmide
+  const W = 84000, H = 69000, SX = 200, SZ = 165; // ~66k tris no anel distante
   const geo = new THREE.PlaneGeometry(W, H, SX, SZ);
   geo.rotateX(-Math.PI / 2);
   const pa = geo.attributes.position;
@@ -1437,7 +1438,7 @@ function buildChunkProps(segs, group, cx, cz) {
   const kit = getCityKit();
   if (kit?.tree?.parts?.length && treeImeshes && treeMats.length) {
     // Árvores BK via InstancedMesh2 global (LOD 60/200 m + impostor, culling por instância)
-    const bkTrees = treeMats.slice(0, 24);
+    const bkTrees = treeMats.slice(0, 14);
     const spots = bkTrees.map((it) => ({ x: it.x, z: it.z, y: it.y, yaw: it.yaw, s: it.s * 0.95, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s }));
     bkTreeSpotsByChunk.set(chunkKey(cx, cz), spots);
     registerTreeSpots(chunkKey(cx, cz), spots);
@@ -1492,8 +1493,7 @@ function buildChunkProps(segs, group, cx, cz) {
     const armGeo = new THREE.BoxGeometry(2.2, 0.09, 0.09); armGeo.translate(1.05, 5.5, 0);
     const headGeo = new THREE.BoxGeometry(0.6, 0.13, 0.26); headGeo.translate(2.05, 5.42, 0);
     const steel = new THREE.MeshStandardMaterial({ color: 0x6d7276, metalness: 0.6, roughness: 0.5 });
-    const poles = new THREE.InstancedMesh(poleGeo, steel, lampSpots.length);
-    const arms = new THREE.InstancedMesh(armGeo, steel, lampSpots.length);
+    const poles = new THREE.InstancedMesh(mergeGeometries([poleGeo, armGeo]), steel, lampSpots.length);
     const heads = new THREE.InstancedMesh(headGeo, new THREE.MeshStandardMaterial({ color: 0x8a8f8a, emissive: 0xffedb5, emissiveIntensity: 0.35 }), lampSpots.length);
     lampSpots.forEach((s, i) => {
       const yaw = Math.atan2(-s.pz, s.px);
@@ -1501,10 +1501,10 @@ function buildChunkProps(segs, group, cx, cz) {
         new THREE.Vector3(s.x, terrainHeight(s.x, s.z), s.z),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
         new THREE.Vector3(1, 1, 1));
-      poles.setMatrixAt(i, m); arms.setMatrixAt(i, m); heads.setMatrixAt(i, m);
+      poles.setMatrixAt(i, m); heads.setMatrixAt(i, m);
     });
     poles.castShadow = true;
-    group.add(poles, arms, heads);
+    group.add(poles, heads);
   }
   // carros estacionados do bloco
   const parked = [];
@@ -1544,19 +1544,32 @@ function buildChunkProps(segs, group, cx, cz) {
       wg.rotateZ(Math.PI / 2); wg.translate(x, 0.33, z);
       wheelGeos.push(wg);
     }
-    const body = new THREE.InstancedMesh(bodyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.5, roughness: 0.4 }), parked.length);
-    const cabin = new THREE.InstancedMesh(cabinGeo, new THREE.MeshStandardMaterial({ color: 0x18222c, metalness: 0.3, roughness: 0.2 }), parked.length);
-    const wheels = new THREE.InstancedMesh(mergeGeometries(wheelGeos), new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.95 }), parked.length);
+    // 1 draw por bloco: carroceria+cabine+rodas fundidos com cor por vértice
+    const paintPart = (geo, hex) => {
+      const g = geo.index ? geo.toNonIndexed() : geo;
+      const c = new THREE.Color(hex);
+      const carr = new Float32Array(g.attributes.position.count * 3);
+      for (let vi = 0; vi < g.attributes.position.count; vi++) { carr[vi * 3] = c.r; carr[vi * 3 + 1] = c.g; carr[vi * 3 + 2] = c.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(carr, 3));
+      return g;
+    };
+    const carGeo = mergeGeometries([
+      paintPart(bodyGeo, 0xffffff),
+      paintPart(cabinGeo, 0x18222c),
+      paintPart(mergeGeometries(wheelGeos), 0x141416),
+    ]);
+    const carMesh = new THREE.InstancedMesh(carGeo, new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.5, roughness: 0.4 }), parked.length);
     parked.forEach((it, i) => {
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(it.x, roadHeightAt(it.x, it.z) + 0.02, it.z),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(0, it.yaw, 0)),
         new THREE.Vector3(1, 1, 1));
-      body.setMatrixAt(i, m); cabin.setMatrixAt(i, m); wheels.setMatrixAt(i, m);
-      body.setColorAt(i, new THREE.Color(it.color));
+      carMesh.setMatrixAt(i, m);
+      carMesh.setColorAt(i, new THREE.Color(it.color));
     });
-    body.castShadow = cabin.castShadow = true;
-    group.add(body, cabin, wheels);
+    if (carMesh.instanceColor) carMesh.instanceColor.needsUpdate = true;
+    carMesh.castShadow = true;
+    group.add(carMesh);
   }
 }
 
@@ -1701,8 +1714,25 @@ async function loadChunk(cx, cz, mode = 'full') {
       return m;
     };
     group.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
-    group.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xcccccc, PBR?.asphalt));
-    group.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d, PBR?.asphalt));
+    {
+      // menor+caminhos fundidos num draw só (tint por vértice)
+      const minorGeo = buildRibbons(byClass((h) => !MAJOR.includes(h) && !PATHS.includes(h)), widthOf, 0.12, 1 / 12, true);
+      const pathGeo = buildRibbons(byClass((h) => PATHS.includes(h)), widthOf, 0.12, 1 / 12, true);
+      const tintGeo = (geo, hex) => {
+        const c = new THREE.Color(hex);
+        const carr = new Float32Array(geo.attributes.position.count * 3);
+        for (let i = 0; i < geo.attributes.position.count; i++) { carr[i * 3] = c.r; carr[i * 3 + 1] = c.g; carr[i * 3 + 2] = c.b; }
+        geo.setAttribute('color', new THREE.BufferAttribute(carr, 3));
+      };
+      tintGeo(minorGeo, 0xcccccc);
+      tintGeo(pathGeo, 0xc9ab7d);
+      const mergedAsphalt = new THREE.Mesh(
+        mergeGeometries([minorGeo, pathGeo]),
+        new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.asphalt, asphaltMinorTex), vertexColors: true, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+      );
+      mergedAsphalt.receiveShadow = true;
+      group.add(mergedAsphalt);
+    }
     await yieldFrame();
 
     const waterFeats = [];
@@ -1912,7 +1942,7 @@ function buildMiranteTerrain() {
 function buildMiranteForest() {
   const mats = [];
   let attempts = 0;
-  while (mats.length < 3000 && attempts < 13000) {
+  while (mats.length < 1800 && attempts < 8000) {
     attempts++;
     const along = rand(-1150, 1500);
     const across = Math.random() < 0.55 ? rand(62, 520) : rand(-500, 2350); // faixa logo abaixo da borda: mata mais densa
@@ -1937,8 +1967,8 @@ function buildMiranteForest() {
     trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
     canopies.setColorAt(i, new THREE.Color(pick(greens)));
   });
-  trunks.castShadow = true;
-  canopies.castShadow = false; // 3000 copas fora do mapa de sombra: custo sem ganho visual
+  trunks.castShadow = false;
+  canopies.castShadow = false; // floresta do terraço fora do mapa de sombra: custo sem ganho visual
   scene.add(trunks, canopies);
   registerTreeSpots('mirante-forest', mats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 0.8 * it.s, y1: it.y + 5.4 * it.s, r: 1.6 * it.s })));
 }
@@ -3916,12 +3946,18 @@ function stepCommon(dt) {
 }
 
 let fpsFrames = 0, fpsTime = performance.now();
+let shadowTimer = 0;
 const statsEl = document.getElementById('stats-line');
 
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.08); // teto maior: a FPS baixo o jogo anda em câmera lenta
   if (carState && car) step(dt);
+  shadowTimer -= dt;
+  if (shadowTimer <= 0) {
+    shadowTimer = 0.4;
+    renderer.shadowMap.needsUpdate = true;
+  }
   if (composer && postLevel >= 0) composer.render();
   else renderer.render(scene, camera);
   if (stats) stats.update();
