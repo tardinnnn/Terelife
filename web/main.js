@@ -674,7 +674,7 @@ let farGroundMat, coreGroundMat, coreGroundMesh;
   scene.add(far);
 
   const coreTex = urbanGroundTex.clone(); coreTex.repeat.set(600, 600); coreTex.needsUpdate = true;
-  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 306, 306);
+  const coreGeo = new THREE.PlaneGeometry(WORLD_HALF * 2 + 600, WORLD_HALF * 2 + 600, 224, 224);
   coreGeo.rotateX(-Math.PI / 2);
   { // terreno base segue o relevo do Mirante (vale/paredão); cidade permanece plana.
     // Sob o patch de alta resolução ele desce 3 m pra não brigar no z-buffer.
@@ -789,19 +789,35 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = f
   return geo;
 }
 
-function buildBuildings(features) {
+// buildRibbons em fatias: junta as geometrias das fatias (mesmos atributos)
+async function buildRibbonsSliced(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = false, stage = 'asfalto') {
+  const geos = [];
+  let bt = performance.now();
+  const SLICE = 20;
+  for (let i = 0; i < features.length; i += SLICE) {
+    geos.push(buildRibbons(features.slice(i, i + SLICE), widthOf, y, uvPerMeter, roadProfile));
+    bt = await budgetYield(bt, stage);
+  }
+  const full = geos.filter((g) => g.attributes.position.count > 0);
+  if (!full.length) return geos[0] || buildRibbons([], widthOf, y, uvPerMeter, roadProfile);
+  return full.length === 1 ? full[0] : mergeGeometries(full);
+}
+
+async function buildBuildings(features) {
   const facadeGroups = facadeTexes.map(() => ({ pos: [], uv: [] }));
   const roof = { pos: [], uv: [], col: [] };
   const ROOF_TINTS = [[0.58, 0.38, 0.31], [0.5, 0.5, 0.53], [0.64, 0.5, 0.4], [0.42, 0.42, 0.45], [0.55, 0.44, 0.35]];
   const push = (arr, x, y, z, u, v) => { arr.pos.push(x, y, z); arr.uv.push(u, v); };
 
-  features.forEach((f, idx) => {
+  let bt = performance.now();
+  for (let idx = 0; idx < features.length; idx++) {
+    const f = features[idx];
     const ring = f.geometry.coordinates[0];
     const pts2d = ring.slice(0, -1).map(([lon, lat]) => {
       const w = toWorld(lon, lat);
       return new THREE.Vector2(w.x, w.z);
     });
-    if (pts2d.length < 3) return;
+    if (pts2d.length < 3) continue;
     const h = Math.max(2.6, f.properties.height_m || 4);
     const baseY = terrainHeight(
       pts2d.reduce((s, p) => s + p.x, 0) / pts2d.length,
@@ -868,7 +884,8 @@ function buildBuildings(features) {
         roofTri({ x: a.x, y: baseY + h + 0.06, z: a.y }, { x: b.x, y: baseY + h + 0.06, z: b.y }, { x: c.x, y: baseY + h + 0.06, z: c.y }, 0.8);
       }
     }
-  });
+    if ((idx & 31) === 31) bt = await budgetYield(bt, 'prédios');
+  }
 
   const meshes = [];
   facadeGroups.forEach((G, i) => {
@@ -1032,7 +1049,7 @@ function buildLamps() {
 }
 
 // Prédios distantes: caixas instanciadas (parede + telhado) — o município inteiro tem ~79 mil
-function buildSimpleBuildings(features, parent = scene) {
+async function buildSimpleBuildings(features, parent = scene) {
   if (!features.length) return;
   const wallGeo = new THREE.BoxGeometry(1, 1, 1); wallGeo.translate(0, 0.5, 0);
   const roofGeo = new THREE.BoxGeometry(1, 1, 1); roofGeo.translate(0, 0.5, 0);
@@ -1041,7 +1058,9 @@ function buildSimpleBuildings(features, parent = scene) {
   const WALL_COLORS = [0xd8cfc0, 0xcbb59d, 0xb5c0c8, 0xe2d7c3, 0xc4b098, 0xd0d8ce];
   const ROOF_COLORS = [0x9a4a38, 0x6e6259, 0x7d7468, 0x8a5a44];
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3();
-  features.forEach((f, i) => {
+  let bt = performance.now();
+  for (let i = 0; i < features.length; i++) {
+    const f = features[i];
     const ring = f.geometry.coordinates[0];
     let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
     for (const [lon, lat] of ring) {
@@ -1061,7 +1080,8 @@ function buildSimpleBuildings(features, parent = scene) {
     pos.set(c.x, y + h * 0.92, c.z); scl.set(bw * 1.06, Math.max(0.6, h * 0.16), bd * 1.06);
     roofs.setMatrixAt(i, m4.compose(pos, q, scl));
     roofs.setColorAt(i, new THREE.Color(ROOF_COLORS[i % ROOF_COLORS.length]));
-  });
+    if ((i & 63) === 63) bt = await budgetYield(bt, 'prédios simples');
+  }
   walls.instanceMatrix.needsUpdate = true;
   roofs.instanceMatrix.needsUpdate = true;
   if (walls.instanceColor) walls.instanceColor.needsUpdate = true;
@@ -1370,7 +1390,7 @@ function cameraTreeFraction(fx, fy, fz, tx, ty, tz) {
   return 1;
 }
 
-// Árvores BK globais via InstancedMesh2: LOD por distância (60 m / 200 m) e
+// Árvores BK globais via InstancedMesh2: LOD por distância (35 m / 130 m) e
 // culling por instância. Reconstruído com debounce a cada load/unload de bloco.
 function createTreeImeshes() {
   if (treeImeshes) return;
@@ -1381,27 +1401,42 @@ function createTreeImeshes() {
     const im = new InstancedMesh2(part.geometry, part.material, { capacity: 2048, createEntities: true, allowsEuler: true, renderer });
     im.castShadow = false;
     im.frustumCulled = false; // o culling é por instância, interno da lib
-    if (lod.lod1[i]) im.addLOD(lod.lod1[i].geometry, lod.lod1[i].material, 60);
-    if (i === 0) im.addLOD(impostor.geometry, impostor.material, 200);
-    else im.addLOD(impostor.geometry, impostor.hiddenMat, 200);
+    if (lod.lod1[i]) im.addLOD(lod.lod1[i].geometry, lod.lod1[i].material, 35);
+    if (i === 0) im.addLOD(impostor.geometry, impostor.material, 130);
+    else im.addLOD(impostor.geometry, impostor.hiddenMat, 130);
     scene.add(im);
     return im;
   });
 }
-function refreshTreeInstances() {
+let treeRefreshing = false, treeRefreshAgain = false;
+async function refreshTreeInstances() {
   if (!treeImeshes) return;
-  const all = [];
-  for (const spots of bkTreeSpotsByChunk.values()) all.push(...spots);
-  for (const im of treeImeshes) {
-    im.clearInstances();
-    if (all.length) {
-      im.addInstances(all.length, (obj, i) => {
-        const s = all[i];
-        obj.position.set(s.x, s.y, s.z);
-        obj.rotation.y = s.yaw;
-        obj.scale.setScalar(s.s);
-      });
-    }
+  if (treeRefreshing) { treeRefreshAgain = true; return; }
+  treeRefreshing = true;
+  try {
+    do {
+      treeRefreshAgain = false;
+      const all = [];
+      for (const spots of bkTreeSpotsByChunk.values()) all.push(...spots);
+      let bt = performance.now();
+      for (const im of treeImeshes) {
+        im.clearInstances();
+        const BATCH = 128;
+        for (let base = 0; base < all.length; base += BATCH) {
+          const n = Math.min(BATCH, all.length - base);
+          im.addInstances(n, (obj, gi) => { // gi: índice global da instância (lib reutiliza ids livres)
+            const s = all[gi];
+            if (!s) return;
+            obj.position.set(s.x, s.y, s.z);
+            obj.rotation.y = s.yaw;
+            obj.scale.setScalar(s.s);
+          });
+          bt = await budgetYield(bt, 'árvores');
+        }
+      }
+    } while (treeRefreshAgain);
+  } finally {
+    treeRefreshing = false;
   }
 }
 function scheduleTreeRebuild() {
@@ -1409,7 +1444,8 @@ function scheduleTreeRebuild() {
   treeRebuildTimer = setTimeout(() => { treeRebuildTimer = null; refreshTreeInstances(); }, 800);
 }
 
-function buildChunkProps(segs, group, cx, cz) {
+async function buildChunkProps(segs, group, cx, cz) {
+  let bt = performance.now();
   const drivable = segs.filter((s) => s.len > 3);
   if (!drivable.length) return;
   const rnd = rngFor((cx * 73856093) ^ (cz * 19349663));
@@ -1434,11 +1470,12 @@ function buildChunkProps(segs, group, cx, cz) {
     const y = terrainHeight(p.x, p.z);
     if (Math.abs(terrainHeight(p.x + 3, p.z) - y) > 2.5) continue;
     treeMats.push({ x: p.x, y, z: p.z, s: 0.8 + rnd() * 0.9, yaw: rnd() * 6.28 });
+    if ((i & 15) === 15) bt = await budgetYield(bt, 'props');
   }
   const kit = getCityKit();
   if (kit?.tree?.parts?.length && treeImeshes && treeMats.length) {
-    // Árvores BK via InstancedMesh2 global (LOD 60/200 m + impostor, culling por instância)
-    const bkTrees = treeMats.slice(0, 14);
+    // Árvores BK via InstancedMesh2 global (LOD 35/130 m + impostor, culling por instância)
+    const bkTrees = treeMats.slice(0, bkTreeCap);
     const spots = bkTrees.map((it) => ({ x: it.x, z: it.z, y: it.y, yaw: it.yaw, s: it.s * 0.95, y0: it.y + 0.8 * it.s, y1: it.y + 5.2 * it.s, r: 2.0 * it.s }));
     bkTreeSpotsByChunk.set(chunkKey(cx, cz), spots);
     registerTreeSpots(chunkKey(cx, cz), spots);
@@ -1446,7 +1483,7 @@ function buildChunkProps(segs, group, cx, cz) {
   } else if (treeMats.length) {
     registerTreeSpots(chunkKey(cx, cz), treeMats.map((it) => ({ x: it.x, z: it.z, y0: it.y + 1.2 * it.s, y1: it.y + 3.6 * it.s, r: 2.2 * it.s })));
     const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 2.2, 5); trunkGeo.translate(0, 1.1, 0);
-    const canopyGeo = new THREE.IcosahedronGeometry(1.7, 1); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.5, 0);
+    const canopyGeo = new THREE.IcosahedronGeometry(1.7, 0); canopyGeo.scale(1, 1.25, 1); canopyGeo.translate(0, 3.5, 0);
     const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 }), treeMats.length);
     const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true }), treeMats.length);
     const greens = [0x4a6b3c, 0x55794a, 0x3f6134, 0x63824c, 0x4d7042];
@@ -1458,12 +1495,14 @@ function buildChunkProps(segs, group, cx, cz) {
       trunks.setMatrixAt(i, m); canopies.setMatrixAt(i, m);
       canopies.setColorAt(i, new THREE.Color(greens[Math.floor(rnd() * greens.length)]));
     });
-    trunks.castShadow = canopies.castShadow = true;
+    trunks.castShadow = canopies.castShadow = false; // idem BK: sombra de árvore de rua não paga o custo no mapa
     group.add(trunks, canopies);
   }
   // postes nas vias principais do bloco
   const lampSpots = [];
-  for (const seg of drivable) {
+  for (let si2 = 0; si2 < drivable.length; si2++) {
+    const seg = drivable[si2];
+    if ((si2 & 15) === 15) bt = await budgetYield(bt, 'props');
     if (!MAJOR.includes(seg.highway)) continue;
     const dx = (seg.bx - seg.ax) / seg.len, dz = (seg.bz - seg.az) / seg.len;
     const px = -dz, pz = dx;
@@ -1646,18 +1685,41 @@ async function fetchChunkData(cx, cz) {
 
 const yieldFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
-async function loadChunk(cx, cz, mode = 'full') {
+// Orçamento cooperativo de montagem de bloco: etapa pesada rende um quadro
+// quando passa de BUILD_BUDGET_MS — sem fatia longa na thread principal
+// (os engasgos de 60–100 ms). worstSlice* alimenta o painel de diagnóstico.
+const BUILD_BUDGET_MS = 6;
+let worstSliceMs = 0, worstSliceStage = '—';
+async function budgetYield(t0, stage) {
+  const now = performance.now();
+  const slice = now - t0;
+  if (slice > worstSliceMs && stage) { worstSliceMs = Math.round(slice); worstSliceStage = stage; }
+  if (slice >= BUILD_BUDGET_MS) { await yieldFrame(); return performance.now(); }
+  return t0;
+}
+
+async function loadChunk(cx, cz, mode = 'full', focus = null) {
   const key = chunkKey(cx, cz);
   if (!chunkIndex.has(key) || pendingChunks.has(key)) return;
+  // detalhe decidido pelo foco (chunk do jogador — ou o destino, no teleporte,
+  // que pré-carrega ANTES de mover o carro: sem foco, os blocos do destino
+  // nasciam "simples" e nunca faziam upgrade, daí o Centro de caixas genéricas)
+  const fc = focus || playerChunk();
+  const fCheb = Math.max(Math.abs(cx - fc.cx), Math.abs(cz - fc.cz));
+  const wantDetailed = mode === 'full' && fCheb <= 2;
   const existing = loadedChunks.get(key);
   if (existing) {
-    if (existing.mode === mode || existing.mode === 'full') return;
-    unloadChunk(key); // simple -> full: recarrega completo
+    if (existing.detailed || mode === 'simple') return;
+    if (existing.mode === 'full' && !wantDetailed) return; // longe: simples-com-props basta por ora
+    // simple -> full ou full não-detalhado -> detalhado: reconstrói abaixo
   }
-  if (pendingChunks.size >= 6) return; // teto de concorrência: rajada ao cruzar fronteira vira spike de build
+  if (pendingChunks.size >= 2) return; // 2 builds por vez: rajada ao cruzar fronteira vira spike
+  if (existing) unloadChunk(key);
   pendingChunks.add(key);
+  let bt = performance.now();
   try {
     const data = await fetchChunkData(cx, cz);
+    bt = performance.now(); // decode roda no worker: tempo de espera não é fatia da thread principal
     if (data.demTile) DEMTILE_CACHE.set(key, data.demTile);
     const group = new THREE.Group();
     const nameProps = data.roadNames.map(([n, r, h]) => ({ name: n || null, ref: r || null, highway: h || null }));
@@ -1666,6 +1728,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     const flush = () => {
       if (cur && cur.length > 1) roadFeatures.push({ geometry: { type: 'LineString', coordinates: cur }, properties: nameProps[curNi] });
     };
+    let segN = 0;
     for (const s of data.roadSegs) {
       const [ni, lon1, lat1, lon2, lat2] = s;
       if (!cur || ni !== curNi || !prevEnd || prevEnd[0] !== lon1 || prevEnd[1] !== lat1) {
@@ -1675,11 +1738,14 @@ async function loadChunk(cx, cz, mode = 'full') {
       }
       cur.push([lon2, lat2]);
       prevEnd = [lon2, lat2];
+      if ((++segN & 511) === 0) bt = await budgetYield(bt, 'vias');
     }
     flush();
 
     const segs = [], named = [];
+    let featN = 0;
     for (const f of roadFeatures) {
+      if ((++featN & 95) === 0) bt = await budgetYield(bt, 'vias');
       const pts = f.geometry.coordinates.map(([lon, lat]) => toWorld(lon, lat));
       const hs = smoothHeights(pts);
       const width = ROAD_WIDTH[f.properties.highway] || 5;
@@ -1694,30 +1760,32 @@ async function loadChunk(cx, cz, mode = 'full') {
     addSegsToGrid(segs);
     redisplaceCoreRect(cx, cz);
     await yieldFrame(); // build fatiado: cada etapa pesada rende um frame (sem spike de 280 ms)
+    bt = performance.now();
 
     const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
     const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
     if (mode === 'full') {
     const sidewalks = new THREE.Mesh(
-      buildRibbons(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true),
+      await buildRibbonsSliced(byClass((h) => !PATHS.includes(h) && h !== 'pedestrian'), (p) => widthOf(p) + 2.4, 0.09, 1 / 6, true, 'calçadas'),
       new THREE.MeshStandardMaterial({ ...pbrParams(PBR?.concrete, concreteTex), roughness: 1, side: THREE.DoubleSide })
     );
     sidewalks.receiveShadow = true;
     group.add(sidewalks);
     }
-    const asphalt = (pred, tex, tint, pbrSet) => {
+    bt = performance.now(); // fatias internas de buildRibbonsSliced já reportam em worstSlice*
+    const asphalt = async (pred, tex, tint, pbrSet) => {
       const m = new THREE.Mesh(
-        buildRibbons(byClass(pred), widthOf, 0.12, 1 / 12, true),
+        await buildRibbonsSliced(byClass(pred), widthOf, 0.12, 1 / 12, true, 'asfalto'),
         new THREE.MeshStandardMaterial({ ...pbrParams(pbrSet, tex), color: tint, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
       );
       m.receiveShadow = true;
       return m;
     };
-    group.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
+    group.add(await asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
     {
       // menor+caminhos fundidos num draw só (tint por vértice)
-      const minorGeo = buildRibbons(byClass((h) => !MAJOR.includes(h) && !PATHS.includes(h)), widthOf, 0.12, 1 / 12, true);
-      const pathGeo = buildRibbons(byClass((h) => PATHS.includes(h)), widthOf, 0.12, 1 / 12, true);
+      const minorGeo = await buildRibbonsSliced(byClass((h) => !MAJOR.includes(h) && !PATHS.includes(h)), widthOf, 0.12, 1 / 12, true, 'asfalto');
+      const pathGeo = await buildRibbonsSliced(byClass((h) => PATHS.includes(h)), widthOf, 0.12, 1 / 12, true, 'caminhos');
       const tintGeo = (geo, hex) => {
         const c = new THREE.Color(hex);
         const carr = new Float32Array(geo.attributes.position.count * 3);
@@ -1734,18 +1802,21 @@ async function loadChunk(cx, cz, mode = 'full') {
       group.add(mergedAsphalt);
     }
     await yieldFrame();
+    bt = performance.now();
 
     const waterFeats = [];
+    let watN = 0;
     for (const s of data.waterSegs) {
       const w1 = toWorld(s[0], s[1]);
       const { along, across } = miranteLocal(w1.x, w1.z);
       if (slopeAtLocal(along, across) < 0.22) {
         waterFeats.push({ geometry: { type: 'LineString', coordinates: [[s[0], s[1]], [s[2], s[3]]] }, properties: {} });
       }
+      if ((++watN & 255) === 0) bt = await budgetYield(bt, 'água');
     }
     if (mode === 'full' && waterFeats.length) {
       group.add(new THREE.Mesh(
-        buildRibbons(waterFeats, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10),
+        await buildRibbonsSliced(waterFeats, () => 8, (x, z) => heightAt(x, z) + 0.08, 1 / 10, false, 'água'),
         new THREE.MeshStandardMaterial({ map: waterTex, roughness: 0.25, metalness: 0.1, side: THREE.DoubleSide })
       ));
     }
@@ -1754,16 +1825,15 @@ async function loadChunk(cx, cz, mode = 'full') {
       geometry: { type: 'Polygon', coordinates: [b.ring] },
       properties: { osm_id: b.id, height_m: b.h, building: null, shop: null, amenity: null },
     }));
-    const pc = playerChunk();
-    const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
-    if (distCheb <= 2 && mode === 'full') {
-      for (const m of buildBuildings(bFeats)) group.add(m);
+    if (wantDetailed) {
+      for (const m of await buildBuildings(bFeats)) group.add(m);
       await yieldFrame();
+      bt = performance.now();
       if (physics) {
         const cols = [];
         for (let bi = 0; bi < bFeats.length; bi++) {
           const bf = bFeats[bi];
-          if ((bi & 63) === 0 && bi > 0) await yieldFrame(); // colisores aos poucos
+          if ((bi & 15) === 15) bt = await budgetYield(bt, 'colisores');
           const ring = bf.geometry.coordinates[0];
           let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
           for (const [lon, lat] of ring) {
@@ -1783,7 +1853,7 @@ async function loadChunk(cx, cz, mode = 'full') {
         buildingColliders.set(key, cols);
       }
     } else {
-      buildSimpleBuildings(bFeats, group);
+      await buildSimpleBuildings(bFeats, group);
     }
 
     const pFeats = data.places.map((a) => ({
@@ -1792,10 +1862,11 @@ async function loadChunk(cx, cz, mode = 'full') {
     }));
     const points = mode === 'full' ? buildPlacesMarkers(pFeats, group) : null;
     await yieldFrame();
-    if (mode === 'full') buildChunkProps(segs, group, cx, cz);
+    bt = performance.now();
+    if (mode === 'full') await buildChunkProps(segs, group, cx, cz);
 
     scene.add(group);
-    loadedChunks.set(key, { group, points, segs, named, roadFeatures, mode });
+    loadedChunks.set(key, { group, points, segs, named, roadFeatures, mode, detailed: wantDetailed });
     rebuildNamedAndMinimap();
     console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
     events.emit('chunk:loaded', { cx, cz, key });
@@ -1833,11 +1904,15 @@ function unloadChunk(key) {
 function updateChunks() {
   if (!carState || !chunkManifest) return;
   const pc = playerChunk();
+  const coords = [];
   for (let dz = -LOAD_RADIUS; dz <= LOAD_RADIUS; dz++) {
     for (let dx = -LOAD_RADIUS; dx <= LOAD_RADIUS; dx++) {
-      const dist = Math.max(Math.abs(dx), Math.abs(dz));
-      loadChunk(pc.cx + dx, pc.cz + dz, dist <= FULL_RADIUS ? 'full' : 'simple');
+      coords.push([dx, dz, Math.max(Math.abs(dx), Math.abs(dz))]);
     }
+  }
+  coords.sort((a, b) => (a[2] - b[2]) || ((Math.abs(a[0]) + Math.abs(a[1])) - (Math.abs(b[0]) + Math.abs(b[1]))));
+  for (const [dx, dz, dist] of coords) {
+    loadChunk(pc.cx + dx, pc.cz + dz, dist <= FULL_RADIUS ? 'full' : 'simple');
   }
   for (const key of [...loadedChunks.keys()]) {
     const [cx, cz] = key.split(',').map(Number);
@@ -1942,7 +2017,7 @@ function buildMiranteTerrain() {
 function buildMiranteForest() {
   const mats = [];
   let attempts = 0;
-  while (mats.length < 1800 && attempts < 8000) {
+  while (mats.length < 1000 && attempts < 8000) {
     attempts++;
     const along = rand(-1150, 1500);
     const across = Math.random() < 0.55 ? rand(62, 520) : rand(-500, 2350); // faixa logo abaixo da borda: mata mais densa
@@ -1954,8 +2029,8 @@ function buildMiranteForest() {
     mats.push({ x: p.x, y: p.y, z: p.z, s: across > 250 ? rand(1.7, 3.3) : rand(1.2, 2.1), yaw: rand(0, 6.28) });
   }
   if (!mats.length) return;
-  const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5); trunkGeo.translate(0, 1.2, 0);
-  const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 7); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
+  const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5, 1, true); trunkGeo.translate(0, 1.2, 0);
+  const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 6); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
   const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x46603c, roughness: 1, flatShading: true, envMapIntensity: 0.35 }), mats.length);
   const greens = [0x27431f, 0x33512a, 0x213a1e, 0x3d5c33, 0x2e4d26];
@@ -2290,10 +2365,11 @@ let postLevel = 0; // começa só na grade de cor; o adaptativo sobe GTAO/bloom 
 let resScale = 1.0; // resolução dinâmica: 1,0 → 0,75 quando o quadro passa de ~33 ms
 let qualityPreset = 'medio', presetManual = false;
 let treeAttempts = 90;
+let bkTreeCap = 10; // árvores BK por bloco (o preset manda; antes era 14 fixo até no Baixo)
 const PRESETS = {
-  baixo: { postMax: 0, shadowMap: 512, shadowR: 90, full: 1, load: 3, unload: 3, trees: 45, peds: 5 },
-  medio: { postMax: 1, shadowMap: 1024, shadowR: 140, full: 2, load: 4, unload: 4, trees: 90, peds: 8 },
-  alto: { postMax: 2, shadowMap: 2048, shadowR: 160, full: 3, load: 5, unload: 6, trees: 130, peds: 12 },
+  baixo: { postMax: 0, shadowMap: 512, shadowR: 90, full: 1, load: 3, unload: 3, trees: 45, bkTrees: 6, peds: 5 },
+  medio: { postMax: 1, shadowMap: 1024, shadowR: 140, full: 2, load: 4, unload: 4, trees: 90, bkTrees: 10, peds: 8 },
+  alto: { postMax: 2, shadowMap: 2048, shadowR: 160, full: 3, load: 5, unload: 6, trees: 130, bkTrees: 14, peds: 12 },
 };
 function applyResScale() {
   const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
@@ -2311,6 +2387,7 @@ function applyPreset(name, manual = false) {
   presetManual = manual;
   FULL_RADIUS = P.full; LOAD_RADIUS = P.load; UNLOAD_RADIUS = P.unload;
   treeAttempts = P.trees;
+  bkTreeCap = P.bkTrees;
   if (pedManager) pedManager.maxWalkers = P.peds;
   sun.shadow.mapSize.set(P.shadowMap, P.shadowMap);
   if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
@@ -2426,21 +2503,39 @@ async function teleportToLocality(query) {
   // retry até o bloco central do destino estar de pé (o teto de concorrência
   // faz loadChunk retornar cedo pros excedentes — insistir em ciclos de 0,7 s)
   const deadline = Date.now() + 10000;
+  const focus = { cx: pcx, cz: pcz }; // detalhe medido a partir do DESTINO, não do carro parado na origem
   while (!loadedChunks.has(chunkKey(pcx, pcz)) && Date.now() < deadline) {
-    const loads = [];
+    const ring = [];
     for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
-      loads.push(loadChunk(pcx + dx, pcz + dz, Math.max(Math.abs(dx), Math.abs(dz)) <= 2 ? 'full' : 'simple'));
+      ring.push([dx, dz, Math.max(Math.abs(dx), Math.abs(dz))]);
+    }
+    ring.sort((a, b) => (a[2] - b[2]) || ((Math.abs(a[0]) + Math.abs(a[1])) - (Math.abs(b[0]) + Math.abs(b[1]))));
+    const loads = [];
+    for (const [dx, dz, dist] of ring) {
+      loads.push(loadChunk(pcx + dx, pcz + dz, dist <= 2 ? 'full' : 'simple', focus));
     }
     await Promise.race([Promise.all(loads), new Promise((r) => setTimeout(r, 700))]);
   }
   let px = wx, pz = wz;
   const pool = nearSegPool(wx, wz);
-  let bestD = Infinity;
+  // carro cai em via VEICULAR (o ponto do Centro é uma praça: o segmento mais
+  // perto era um caminho de pedestre e o carro acordava no meio do gramado)
+  let bestD = Infinity, bestVehD = Infinity;
   for (const s of pool) {
     const r = closestOnSegment(wx, wz, s.ax, s.az, s.bx, s.bz);
-    if (r.dist < bestD) { bestD = r.dist; px = r.x; pz = r.z; carState.heading = Math.atan2(s.bx - s.ax, -(s.bz - s.az)); }
+    if (r.dist < bestD) { bestD = r.dist; }
+    const veh = !PATHS.includes(s.highway) && s.highway !== 'pedestrian';
+    if (veh && r.dist < bestVehD) { bestVehD = r.dist; px = r.x; pz = r.z; carState.heading = Math.atan2(s.bx - s.ax, -(s.bz - s.az)); }
   }
-  if (bestD > 60) { px = wx; pz = wz; } // sem via por perto: fica no ponto do lugar, nunca no fallback distante
+  if (bestVehD > 150) {
+    px = wx; pz = wz;
+    if (bestD <= 60) { // sem via veicular perto: aceita a via qualquer mais perto
+      for (const s of pool) {
+        const r = closestOnSegment(wx, wz, s.ax, s.az, s.bx, s.bz);
+        if (r.dist === bestD) { px = r.x; pz = r.z; carState.heading = Math.atan2(s.bx - s.ax, -(s.bz - s.az)); break; }
+      }
+    }
+  }
   carState.x = px; carState.z = pz; carState.speed = 0; carState.steer = 0;
   const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
   playerState.x = px - fx * 3.0; playerState.z = pz - fz * 3.0;
@@ -2457,6 +2552,7 @@ async function teleportToLocality(query) {
     playerState.z + Math.cos(camYaw) * footCamDist
   );
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
+  if (mission && mission.stage === 2) mission.target = findSnackTarget(); // alvo reancora no jogador teleportado
   updateChunks();
   teleporting = false;
   loadingEl.style.display = 'none';
@@ -2671,7 +2767,6 @@ async function init() {
     .then((ok) => { if (!ok) tryUpgradeAvatar(); })
     .catch(() => tryUpgradeAvatar());
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
-  snackFallback = computeSnackFallback();
   const freshMission = !SAVE.missionProgress.m01;
   mission = { stage: 0, t: 0, left: 20, loseT: 0, target: null };
   if (freshMission) {
@@ -2779,11 +2874,13 @@ async function init() {
     get selfieMode() { return selfieMode; },
     get footCamDist() { return footCamDist; },
     get postLevel() { return postLevel; },
+    get loadedChunks() { return loadedChunks; },
+    get treeImeshes() { return treeImeshes; },
     get rocketboxRig() { return rocketboxRig; },
     get pedTemplates() { return pedTemplates; },
     get charSelectOpen() { return charSelectOpen; },
     camera, rebuildAvatar, toggleAvatarPanel, togglePhotoMode, makeCityKitCarMesh, getCityKit,
-    openCharSelect, closeCharSelect, loadRocketboxForPlayer,
+    openCharSelect, closeCharSelect, loadRocketboxForPlayer, teleportToLocality, findSnackTarget, missionSetStage, mergeGeometries,
   };
 }
 
@@ -3324,7 +3421,8 @@ function updateDiagPanel() {
   el.textContent =
     `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós ${postLevel} · ${qualityPreset} · res ${resScale.toFixed(2)} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
     `draw calls ${info.render.calls} · tris ${(info.render.triangles / 1000).toFixed(0)}k · geom ${info.memory.geometries} · tex ${info.memory.textures}\n` +
-    `heap JS ${heap} MB · blocos ${loadedChunks.size} · NPC ${npcManager?.npcs.length ?? '-'} · ped ${pedManager?.walkers.length ?? '-'} · tráfego ${trafficManager?.cars.length ?? '-'}`;
+    `heap JS ${heap} MB · blocos ${loadedChunks.size} · NPC ${npcManager?.npcs.length ?? '-'} · ped ${pedManager?.walkers.length ?? '-'} · tráfego ${trafficManager?.cars.length ?? '-'}\n` +
+    `montagem de bloco: pior fatia contínua ${worstSliceMs} ms (${worstSliceStage})`;
   document.querySelectorAll('#diag-panel [data-diag]').forEach((b) => {
     const k = b.dataset.diag;
     const on = k === 'post' ? postLevel >= 0 : k === 'gtao' ? !!gtaoPass?.enabled : k === 'bloom' ? !!bloomPass?.enabled : k === 'shadow' ? sun.castShadow : diagTraffic;
@@ -3360,7 +3458,7 @@ function initDiagPanel() {
 
 // --- Missão 01 "O Sócio de Quatro Patas" (tutorial) -------------------------
 let mission = null;
-let snackFallback = null; // ponto fixo da barraca (carrinho BK do Mirante) se nada aparecer carregado
+let pastelCart = null; // carrinho da barraca de pastel da M01 (posicionado no alvo do estágio 2)
 let missionNameOpen = false;
 let teleporting = false;
 let fiscal = null;
@@ -3374,29 +3472,98 @@ function missionTargetPos() {
   return playerState ? { x: playerState.x, z: playerState.z } : null;
 }
 
-function computeSnackFallback() {
-  if (!carState) return null;
-  const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
-  const rx = -fz, rz = fx;
-  return { x: carState.x + rx * 6.2 + fx * 3.6, z: carState.z + rz * 6.2 + fz * 3.6, name: 'a barraca de pastel' };
+// Barraca de pastel da M01: carrinho do kit quando disponível, procedural senão.
+function makePastelCart() {
+  const group = new THREE.Group();
+  const kit = getCityKit()?.foodCart;
+  if (kit?.parts?.length) {
+    for (const p of kit.parts) {
+      const m = new THREE.Mesh(p.geometry, p.material);
+      m.castShadow = true;
+      group.add(m);
+    }
+    return group;
+  }
+  const add = (geo, mat, x, y, z, rx = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true;
+    group.add(m); return m;
+  };
+  const steel = new THREE.MeshStandardMaterial({ color: 0xb8bcc0, metalness: 0.6, roughness: 0.45 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x8a6844, roughness: 0.9 });
+  const red = new THREE.MeshStandardMaterial({ color: 0xb8322a, roughness: 0.75 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, roughness: 0.9 });
+  add(new THREE.BoxGeometry(2.0, 1.0, 1.0), steel, 0, 0.75, 0); // corpo do carrinho
+  add(new THREE.BoxGeometry(2.1, 0.06, 1.15), wood, 0, 1.28, 0); // bancada
+  for (const sx of [-0.95, 0.95]) for (const sz of [-0.55, 0.55]) {
+    add(new THREE.CylinderGeometry(0.03, 0.03, 1.5, 6), steel, sx, 1.95, sz);
+  }
+  add(new THREE.BoxGeometry(2.3, 0.05, 1.5), red, 0, 2.68, 0, -0.18); // toldo
+  for (const sx of [-0.8, 0.8]) {
+    const w = add(new THREE.CylinderGeometry(0.26, 0.26, 0.09, 10), dark, sx, 0.26, 0.55);
+    w.rotation.z = Math.PI / 2;
+  }
+  const sc = document.createElement('canvas'); sc.width = 512; sc.height = 128;
+  const sctx = sc.getContext('2d');
+  sctx.fillStyle = '#b8322a'; sctx.fillRect(0, 0, 512, 128);
+  sctx.fillStyle = '#fff3d6'; sctx.font = 'bold 84px Arial'; sctx.textAlign = 'center'; sctx.textBaseline = 'middle';
+  sctx.fillText('PASTEL', 256, 66);
+  const signTex = new THREE.CanvasTexture(sc);
+  signTex.colorSpace = THREE.SRGBColorSpace;
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.45), new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.85 }));
+  sign.position.set(0, 1.62, 0.62);
+  group.add(sign);
+  return group;
 }
 
+function ensurePastelCart() {
+  if (!pastelCart) {
+    pastelCart = makePastelCart();
+    pastelCart.visible = false;
+    scene.add(pastelCart);
+  }
+  return pastelCart;
+}
+
+// Alvo do estágio 2: a barraca de pastel a 120–300 m do jogador (ideal ~200 m),
+// na calçada da via carregada mais perto dessa distância. TETO DURO de 300 m:
+// a versão anterior varria todos os blocos carregados sem teto no retorno
+// final — do Centro, o "melhor" restaurante carregado era o do Mirante, a 6 km.
+const SNACK_MAX_DIST = 300, SNACK_IDEAL_DIST = 200;
 function findSnackTarget() {
-  let best = null, bestD = Infinity;
-  for (const ch of loadedChunks.values()) {
-    for (const f of (ch.points?.userData.features || [])) {
-      if (!['Restaurante', 'Padaria', 'Mercado'].includes(f.properties.category)) continue;
-      const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
-      const d = Math.hypot(w.x - playerState.x, w.z - playerState.z);
-      if (d < bestD) { bestD = d; best = { x: w.x, z: w.z, name: fictionalBrandName(f.properties.name) }; }
+  const px = playerState.x, pz = playerState.z;
+  const pool = nearSegPool(px, pz);
+  const stride = Math.max(1, Math.floor(pool.length / 6000));
+  let best = null, bestScore = Infinity;
+  const consider = (x, z, yaw) => {
+    const d = Math.hypot(x - px, z - pz);
+    if (d < 60 || d > SNACK_MAX_DIST) return;
+    const score = Math.abs(d - SNACK_IDEAL_DIST);
+    if (score < bestScore) { bestScore = score; best = { x, z, yaw }; }
+  };
+  for (let pi = 0; pi < pool.length; pi += stride) {
+    const seg = pool[pi];
+    if (!seg.width || seg.len < 4) continue;
+    const dx = (seg.bx - seg.ax) / seg.len, dz = (seg.bz - seg.az) / seg.len;
+    const yaw = Math.atan2(-dx, -dz);
+    const off = seg.width / 2 + 2.2;
+    const n = Math.max(1, Math.floor(seg.len / 8));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const bx = lerp(seg.ax, seg.bx, t), bz = lerp(seg.az, seg.bz, t);
+      consider(bx - dz * off, bz + dx * off, yaw);
+      consider(bx + dz * off, bz - dx * off, yaw);
     }
   }
-  if (best && bestD <= 800) return best;
-  if (snackFallback) {
-    const df = Math.hypot(snackFallback.x - playerState.x, snackFallback.z - playerState.z);
-    if (!best || df < bestD) return snackFallback;
+  if (!best) { // sem via no raio: 200 m à frente do jogador (dentro do teto por construção)
+    const fx = Math.sin(playerState.heading), fz = -Math.cos(playerState.heading);
+    best = { x: px + fx * SNACK_IDEAL_DIST, z: pz + fz * SNACK_IDEAL_DIST, yaw: playerState.heading };
   }
-  return best || { x: playerState.x, z: playerState.z, name: 'a barraca de pastel' };
+  const cart = ensurePastelCart();
+  cart.position.set(best.x, terrainHeight(best.x, best.z), best.z);
+  cart.rotation.y = best.yaw + Math.PI / 2;
+  cart.visible = true;
+  return { x: best.x, z: best.z, name: 'a barraca de pastel' };
 }
 
 function spawnFiscal() {
