@@ -40,6 +40,63 @@ function makeLoader() {
   return loader;
 }
 
+const INT_MAX = { Int8Array: 127, Uint8Array: 255, Int16Array: 32767, Uint16Array: 65535 };
+const simplifiedMats = new WeakMap();
+function simplifyMaterial(mat) {
+  if (!mat || !mat.isMeshPhysicalMaterial) return mat;
+  if (simplifiedMats.has(mat)) return simplifiedMats.get(mat);
+  const std = new THREE.MeshStandardMaterial({
+    color: mat.color, map: mat.map, normalMap: mat.normalMap, roughnessMap: mat.roughnessMap,
+    metalnessMap: mat.metalnessMap, aoMap: mat.aoMap, emissive: mat.emissive, emissiveMap: mat.emissiveMap,
+    roughness: mat.roughness, metalness: mat.metalness, transparent: mat.transparent, opacity: mat.opacity,
+    alphaTest: mat.alphaTest, side: mat.side, flatShading: !!mat.flatShading, envMapIntensity: mat.envMapIntensity,
+  });
+  for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+    if (mat[k]) std[k].channel = mat[k].channel; // bake em TEXCOORD_1 continua no uv1
+  }
+  std.name = mat.name;
+  simplifiedMats.set(mat, std);
+  return std;
+}
+
+// Prepara um GLB recém-carregado pro pipeline do jogo:
+// 1) desquantiza TODOS os atributos pra Float32 — os GLBs do BlenderKit vêm com
+//    KHR_mesh_quantization (POSITION u16, NORMAL i8, TEXCOORD u16 normalizados);
+//    atributo inteiro trunca em applyMatrix4/merge (o carro assado saía degenerado)
+//    e briga com programas de shader compilados pra float ("Vertex shader input
+//    type does not match the type of the bound vertex attribute" a cada quadro).
+//    Normalizado vira /max; não-normalizado mantém os inteiros crus (a escala de
+//    desquantização é a do nó, aplicada via matrixWorld no bake).
+// 2) materiais físicos (transmission/clearcoat/ior/specular) viram Standard —
+//    um objeto com transmission obriga o three a renderizar a cena 2x por quadro.
+export function prepareGlbScene(scene) {
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const geo = o.geometry;
+    for (const name of Object.keys(geo.attributes)) {
+      const attr = geo.attributes[name];
+      const arr = attr.array;
+      if (!attr.isInterleavedBufferAttribute && arr instanceof Float32Array) {
+        for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) arr[i] = 0;
+        continue;
+      }
+      // getters já aplicam a normalização do glTF (u16/i8 normalizados viram
+      // -1..1; POSITION u16 não-normalizado mantém os inteiros crus)
+      const out = new Float32Array(attr.count * attr.itemSize);
+      const getters = ['getX', 'getY', 'getZ', 'getW'];
+      for (let i = 0; i < attr.count; i++) {
+        for (let c = 0; c < attr.itemSize; c++) {
+          const v = attr[getters[c]](i);
+          out[i * attr.itemSize + c] = Number.isFinite(v) ? v : 0;
+        }
+      }
+      geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
+    }
+    o.material = Array.isArray(o.material) ? o.material.map(simplifyMaterial) : simplifyMaterial(o.material);
+  });
+  return scene;
+}
+
 // Decimação por agrupamento espacial (voxel): junta vértices próximos na média
 // e descarta triângulos degenerados. O carro BK tem 200k tris; com célula de
 // 7 cm cai pra dezenas de milhares mantendo a silhueta (rodas incluídas).
@@ -92,6 +149,7 @@ function decimateGeo(geo, cell) {
 function decimateGeoUV(geo, cell) {
   const pos = geo.attributes.position;
   const uv = geo.attributes.uv;
+  const uv1 = geo.attributes.uv1;
   const clusters = new Map();
   const reps = [];
   const remap = new Uint32Array(pos.count);
@@ -99,21 +157,24 @@ function decimateGeoUV(geo, cell) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     const key = (Math.floor(x / cell) + 1000) + (Math.floor(y / cell) + 1000) * 4096 + (Math.floor(z / cell) + 1000) * 16777216;
     let idx = clusters.get(key);
-    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, n: 0 }); }
+    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, u1: 0, v1: 0, n: 0 }); }
     const rep = reps[idx];
     rep.x += x; rep.y += y; rep.z += z;
     if (uv) { rep.u += uv.getX(i); rep.v += uv.getY(i); }
+    if (uv1) { rep.u1 += uv1.getX(i); rep.v1 += uv1.getY(i); }
     rep.n++;
     remap[i] = idx;
   }
   const positions = new Float32Array(reps.length * 3);
   const uvs = new Float32Array(reps.length * 2);
+  const uvs1 = uv1 ? new Float32Array(reps.length * 2) : null;
   reps.forEach((rep, i) => {
     positions[i * 3] = rep.x / rep.n;
     positions[i * 3 + 1] = rep.y / rep.n;
     positions[i * 3 + 2] = rep.z / rep.n;
     uvs[i * 2] = rep.u / rep.n;
     uvs[i * 2 + 1] = rep.v / rep.n;
+    if (uvs1) { uvs1[i * 2] = rep.u1 / rep.n; uvs1[i * 2 + 1] = rep.v1 / rep.n; }
   });
   const indices = [];
   for (let i = 0; i + 2 < pos.count; i += 3) {
@@ -123,6 +184,7 @@ function decimateGeoUV(geo, cell) {
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  if (uvs1) out.setAttribute('uv1', new THREE.BufferAttribute(uvs1, 2));
   out.setIndex(indices);
   out.computeVertexNormals();
   out.computeBoundingBox();
@@ -134,17 +196,17 @@ function decimateGeoUV(geo, cell) {
 // na base/centro, escala uniforme pro alvo (altura ou comprimento) e — no modo
 // comprimento — comprimento alinhado no eixo Z (convenção dos carros do jogo).
 function bakeParts(scene, target, byLength = false, decimateCell = 0) {
-  const root = scene.clone(true);
-  root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(root);
+  // usa a cena ORIGINAL (matrixWorld do GLTFLoader): clone(true) perdia a escala
+  // dos nós nos modelos quantizados e o bake saía com unidades do autor (milhares)
+  scene.updateWorldMatrix(true, true);
+  const box = new THREE.Box3().setFromObject(scene);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
   const dim = byLength ? Math.max(size.x, size.z) : size.y;
   const k = target / Math.max(dim, 0.001);
   const rotY = byLength && size.x > size.z ? Math.PI / 2 : 0;
   const parts = [];
-  root.traverse((o) => {
+  scene.traverse((o) => {
     if (!o.isMesh || !o.geometry) return;
     const geo = o.geometry.clone();
     geo.applyMatrix4(o.matrixWorld);
@@ -155,17 +217,58 @@ function bakeParts(scene, target, byLength = false, decimateCell = 0) {
     const mat = Array.isArray(o.material) ? o.material[0] : o.material;
     parts.push({ geometry: geo, material: mat });
   });
+  // Renormaliza pela caixa REAL das peças já transformadas: nos modelos
+  // quantizados o matrixWorld do nó pode não vir no clone (unidades do autor
+  // em milhares — a árvore assada media ~2.600 "metros"). Se a escala veio
+  // certa, as extensões já estão no alvo e isto é no-op; se não veio, recoloca.
+  {
+    // união manual ignorando não-finitos (Box3.union com um NaN envenena tudo)
+    const unionOf = () => {
+      const mi = [Infinity, Infinity, Infinity], ma = [-Infinity, -Infinity, -Infinity];
+      for (const p of parts) {
+        const pos = p.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+          if (x < mi[0]) mi[0] = x; if (x > ma[0]) ma[0] = x;
+          if (y < mi[1]) mi[1] = y; if (y > ma[1]) ma[1] = y;
+          if (z < mi[2]) mi[2] = z; if (z > ma[2]) ma[2] = z;
+        }
+      }
+      return { min: mi, max: ma, size: [ma[0] - mi[0], ma[1] - mi[1], ma[2] - mi[2]] };
+    };
+    let union = unionOf();
+    if (union.size.every((v) => Number.isFinite(v) && v > 0)) {
+      if (byLength && union.size[0] > union.size[2]) {
+        for (const p of parts) p.geometry.rotateY(Math.PI / 2);
+        union = unionOf();
+      }
+      const ext = byLength ? Math.max(union.size[0], union.size[2]) : union.size[1];
+      if (Number.isFinite(ext) && ext > 0.001) {
+        const fixK = target / ext;
+        const cen = [(union.min[0] + union.max[0]) / 2, (union.min[2] + union.max[2]) / 2];
+        for (const p of parts) {
+          p.geometry.translate(-cen[0], -union.min[1], -cen[1]);
+          p.geometry.scale(fixK, fixK, fixK);
+          p.geometry.computeBoundingBox();
+          p.geometry.computeBoundingSphere();
+        }
+      }
+    }
+  }
   // Carro (byLength): 51 materiais distintos (um por peça) — fundir por material
   // não reduz nada. Fundimos tudo numa malha só com cor de vértice = cor média
   // da textura de cada peça: 1 draw call por instância, forma preservada.
   if (byLength) {
     const geos = [];
+    const needUv1 = parts.some((p) => p.geometry.attributes.uv1);
     for (const part of parts) {
       let geo = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry;
       for (const attr of Object.keys(geo.attributes)) {
-        if (!['position', 'normal', 'uv'].includes(attr)) delete geo.attributes[attr];
+        if (!['position', 'normal', 'uv', 'uv1'].includes(attr)) delete geo.attributes[attr];
       }
       if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      if (needUv1 && !geo.attributes.uv1) geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
       if (!geo.attributes.normal) geo.computeVertexNormals();
       const col = averageMaterialColor(part.material);
       const carr = new Float32Array(geo.attributes.position.count * 3);
@@ -192,12 +295,14 @@ function bakeParts(scene, target, byLength = false, decimateCell = 0) {
   }
   const merged = [];
   for (const [material, geos] of byMat) {
+    const needUv1 = geos.some((g) => g.attributes.uv1);
     const norm = geos.map((g) => {
       let geo = g.index ? g.toNonIndexed() : g;
       for (const attr of Object.keys(geo.attributes)) {
-        if (!['position', 'normal', 'uv'].includes(attr)) delete geo.attributes[attr];
+        if (!['position', 'normal', 'uv', 'uv1'].includes(attr)) delete geo.attributes[attr];
       }
       if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      if (needUv1 && !geo.attributes.uv1) geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
       if (!geo.attributes.normal) geo.computeVertexNormals();
       return geo;
     });
@@ -235,6 +340,7 @@ export async function loadCityKit() {
         for (const [key, entry] of Object.entries(manifest)) {
           try {
             const gltf = await loader.loadAsync(`./assets/blendkit/${entry.file}`);
+            prepareGlbScene(gltf.scene);
             const byLength = key === 'car';
             const target = entry.targetLen || entry.targetH || 1;
             kit[key] = bakeParts(gltf.scene, target, byLength, entry.decimate || 0);
@@ -314,7 +420,7 @@ export function makeCityKitCarMesh() {
 function mergeStaticScene(src) {
   const root = src.clone(true);
   root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  root.updateMatrixWorld(true);
+  root.updateWorldMatrix(true, true);
   const byMat = new Map();
   root.traverse((o) => {
     if (!o.isMesh || !o.geometry) return;
@@ -328,11 +434,13 @@ function mergeStaticScene(src) {
   const group = new THREE.Group();
   for (const [mat, geos] of byMat) {
     const hasUv = geos.every((g) => g.attributes.uv);
+    const hasUv1 = geos.some((g) => g.attributes.uv1);
     for (const g of geos) {
       for (const a of Object.keys(g.attributes)) {
-        if (!['position', 'normal'].includes(a) && !(hasUv && a === 'uv')) delete g.attributes[a];
+        if (!['position', 'normal'].includes(a) && !(hasUv && a === 'uv') && !(hasUv1 && a === 'uv1')) delete g.attributes[a];
       }
       if (hasUv && !g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      if (hasUv1 && !g.attributes.uv1) g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (!g.attributes.normal) g.computeVertexNormals();
     }
     const mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
@@ -431,7 +539,11 @@ export async function loadBlendkitProps(scene, anchor) {
         const entry = bySlot.get(s.slot);
         if (!entry) continue;
         try {
-          if (!cache.has(entry.file)) cache.set(entry.file, await loader.loadAsync(`./assets/blendkit/${entry.file}`));
+          if (!cache.has(entry.file)) {
+            const gltf = await loader.loadAsync(`./assets/blendkit/${entry.file}`);
+            prepareGlbScene(gltf.scene);
+            cache.set(entry.file, gltf);
+          }
           placeClone(cache.get(entry.file).scene, s);
         } catch {
           // prop falhou: segue sem ela

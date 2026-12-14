@@ -19,14 +19,14 @@ import { CombatSystem } from './src/combat/combat.js';
 import { TrafficManager } from './src/world/traffic.js';
 import { PedestrianManager } from './src/world/pedestrians.js';
 import { buildRoadGraph } from './src/world/roadGraph.js';
-import { Caramelo } from './src/npc/caramelo.js';
+import { Caramelo } from './src/npc/caramelo.js?v=53';
 import { tryLoadGlbAvatar, applyAppearanceMorphs } from './src/player/avatarGlb.js';
 import {
   ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips, loadRocketboxWalkClips, decimateSkinnedGeometry,
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
 import { StorefrontManager, fictionalBrandName } from './src/world/storefront.js';
-import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh, getTreeLODParts, makeTreeImpostor } from './src/world/blendkitProps.js';
+import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh, getTreeLODParts, makeTreeImpostor } from './src/world/blendkitProps.js?v=54';
 import { InstancedMesh2 } from '@three.ez/instanced-mesh';
 import RAPIER from './vendor/rapier.es.js';
 
@@ -2321,7 +2321,13 @@ function drawMinimap(st) {
     const sw = ((lonE - lonW) / (BB.e - BB.w)) * iw;
     const sy = ((BB.n - latN) / (BB.n - BB.s)) * ih;
     const sh = ((latN - latS) / (BB.n - BB.s)) * ih;
-    mmCtx.drawImage(minimapImg, sx, sy, sw, sh, 0, 0, 220, 220);
+    const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy);
+    const cx1 = Math.min(iw, sx + sw), cy1 = Math.min(ih, sy + sh);
+    if (cx1 - cx0 > 4 && cy1 - cy0 > 4) {
+      mmCtx.drawImage(minimapImg, cx0, cy0, cx1 - cx0, cy1 - cy0, 0, 0, 220, 220);
+    } else if (minimapBase) {
+      mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
+    }
   } else if (minimapBase) {
     mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
   } else {
@@ -2633,15 +2639,24 @@ async function init() {
     for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
     computeMiranteFrame(spawnFeats);
   }
-  minimapImg = await Promise.race([
-    new Promise((res) => {
-      const im = new Image();
-      im.onload = () => res(im);
-      im.onerror = () => res(null);
-      im.src = './data/minimap.jpg';
-    }),
-    new Promise((r) => setTimeout(() => r(null), 3000)),
-  ]);
+  // sem corrida de 3 s: com a máquina lenta a imagem estourava o prazo, caía
+  // pro canvas-base escuro (quase invisível em escala de mundo) e nunca tentava de novo
+  minimapImg = await (async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await Promise.race([
+          new Promise((res, rej) => {
+            const im = new Image();
+            im.onload = () => res(im);
+            im.onerror = rej;
+            im.src = './data/minimap.jpg';
+          }),
+          new Promise((_, rej) => setTimeout(rej, 20000)),
+        ]);
+      } catch { /* tenta de novo */ }
+    }
+    return null;
+  })();
   npcManager = new NpcManager(scene, {
     terrainHeight,
     events,

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { prepareGlbScene } from '../world/blendkitProps.js?v=54';
 
 // Caramelo (GDD 4.3): companheiro canino placeholder. Segue o jogador a pé,
 // senta no banco do carona quando o jogador dirige, nunca sofre dano.
@@ -162,6 +163,7 @@ export class Caramelo {
     const loader = new GLTFLoader();
     loader.setDRACOLoader(draco);
     const gltf = await loader.loadAsync('./assets/blendkit/caramelo-dog/caramelo-dog.glb');
+    prepareGlbScene(gltf.scene); // fora transmission/ior/specular: MeshPhysicalMaterial de cachorro custa a cena 2x/quadro
     const model = gltf.scene;
     recolorToCaramel(model);
     model.traverse((o) => {
