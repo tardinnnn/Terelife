@@ -487,9 +487,9 @@ async function loadPBRTextures() {
   };
   const jobs = [];
   for (const name of ['asphalt_01', 'brushed_concrete', 'leafy_grass']) {
-    jobs.push(load(`textures/${name}_diff.jpg`, true));
-    jobs.push(load(`textures/${name}_nor.jpg`, false));
-    jobs.push(load(`textures/${name}_rough.jpg`, false));
+    jobs.push(load(`textures/${name}_diff.webp`, true));
+    jobs.push(load(`textures/${name}_nor.webp`, false));
+    jobs.push(load(`textures/${name}_rough.webp`, false));
   }
   const [aD, aN, aR, cD, cN, cR, gD, gN, gR] = await Promise.all(jobs);
   if (!aD && !cD && !gD) return null;
@@ -1244,7 +1244,7 @@ function buildMiranteApron() {
 }
 
 // --- Streaming por blocos de 500 m (tools/build_chunks500.py; CHUNK_CELL na seção DEM)
-const FULL_RADIUS = 2, LOAD_RADIUS = 4, UNLOAD_RADIUS = 4; // detalhe ~1 km; menos blocos = menos tris/heap
+let FULL_RADIUS = 2, LOAD_RADIUS = 4, UNLOAD_RADIUS = 4; // detalhe ~1 km; presets ajustam em runtime
 let chunkManifest = null;
 const chunkIndex = new Map();
 const loadedChunks = new Map();
@@ -1426,7 +1426,7 @@ function buildChunkProps(segs, group, cx, cz) {
   };
   // árvores de rua do bloco
   const treeMats = [];
-  for (let i = 0; i < 130; i++) {
+  for (let i = 0; i < treeAttempts; i++) {
     const seg = pickSeg();
     const side = rnd() > 0.5 ? 1 : -1;
     const p = ptOn(seg, rnd(), side * (seg.width / 2 + 3 + rnd() * 7));
@@ -1631,6 +1631,8 @@ async function fetchChunkData(cx, cz) {
   return decodeBlockBytes(payload);
 }
 
+const yieldFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
 async function loadChunk(cx, cz, mode = 'full') {
   const key = chunkKey(cx, cz);
   if (!chunkIndex.has(key) || pendingChunks.has(key)) return;
@@ -1678,6 +1680,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     }
     addSegsToGrid(segs);
     redisplaceCoreRect(cx, cz);
+    await yieldFrame(); // build fatiado: cada etapa pesada rende um frame (sem spike de 280 ms)
 
     const byClass = (pred) => roadFeatures.filter((f) => pred(f.properties.highway));
     const widthOf = (p) => ROAD_WIDTH[p.highway] || 5;
@@ -1700,6 +1703,7 @@ async function loadChunk(cx, cz, mode = 'full') {
     group.add(asphalt((h) => MAJOR.includes(h), asphaltMajorTex, 0xd8d8d8, PBR?.asphaltMajor));
     group.add(asphalt((h) => !MAJOR.includes(h) && !PATHS.includes(h), asphaltMinorTex, 0xcccccc, PBR?.asphalt));
     group.add(asphalt((h) => PATHS.includes(h), asphaltMinorTex, 0xc9ab7d, PBR?.asphalt));
+    await yieldFrame();
 
     const waterFeats = [];
     for (const s of data.waterSegs) {
@@ -1724,9 +1728,12 @@ async function loadChunk(cx, cz, mode = 'full') {
     const distCheb = Math.max(Math.abs(cx - pc.cx), Math.abs(cz - pc.cz));
     if (distCheb <= 2 && mode === 'full') {
       for (const m of buildBuildings(bFeats)) group.add(m);
+      await yieldFrame();
       if (physics) {
         const cols = [];
-        for (const bf of bFeats) {
+        for (let bi = 0; bi < bFeats.length; bi++) {
+          const bf = bFeats[bi];
+          if ((bi & 63) === 0 && bi > 0) await yieldFrame(); // colisores aos poucos
           const ring = bf.geometry.coordinates[0];
           let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
           for (const [lon, lat] of ring) {
@@ -1754,6 +1761,7 @@ async function loadChunk(cx, cz, mode = 'full') {
       properties: { name: a[2], category: a[3], sources: String(a[4]).split('+'), osm_id: a[5] || null, overture_id: a[6] || null, building_osm_id: a[7] || null },
     }));
     const points = mode === 'full' ? buildPlacesMarkers(pFeats, group) : null;
+    await yieldFrame();
     if (mode === 'full') buildChunkProps(segs, group, cx, cz);
 
     scene.add(group);
@@ -2249,12 +2257,52 @@ let bloomPass = null;
 // Qualidade adaptativa do pós: 2=full (GTAO+bloom, DPR≤1.5), 1=sem bloom (DPR≤1.25),
 // 0=só grade de cor (DPR 1.0), -1=render direto (o modo ?sempos)
 let postLevel = 0; // começa só na grade de cor; o adaptativo sobe GTAO/bloom se folgar
+let resScale = 1.0; // resolução dinâmica: 1,0 → 0,75 quando o quadro passa de ~33 ms
+let qualityPreset = 'medio', presetManual = false;
+let treeAttempts = 90;
+const PRESETS = {
+  baixo: { postMax: 0, shadowMap: 512, shadowR: 90, full: 1, load: 3, unload: 3, trees: 45, peds: 5 },
+  medio: { postMax: 1, shadowMap: 1024, shadowR: 140, full: 2, load: 4, unload: 4, trees: 90, peds: 8 },
+  alto: { postMax: 2, shadowMap: 2048, shadowR: 160, full: 3, load: 5, unload: 6, trees: 130, peds: 12 },
+};
+function applyResScale() {
+  const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
+  const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel] * resScale);
+  renderer.setPixelRatio(cap);
+  if (composer) {
+    composer.setPixelRatio(cap);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  }
+}
+function applyPreset(name, manual = false) {
+  const P = PRESETS[name];
+  if (!P) return;
+  qualityPreset = name;
+  presetManual = manual;
+  FULL_RADIUS = P.full; LOAD_RADIUS = P.load; UNLOAD_RADIUS = P.unload;
+  treeAttempts = P.trees;
+  if (pedManager) pedManager.maxWalkers = P.peds;
+  sun.shadow.mapSize.set(P.shadowMap, P.shadowMap);
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  sun.shadow.camera.left = -P.shadowR; sun.shadow.camera.right = P.shadowR;
+  sun.shadow.camera.top = P.shadowR; sun.shadow.camera.bottom = -P.shadowR;
+  sun.shadow.camera.updateProjectionMatrix();
+  if (postLevel > P.postMax) applyPostLevel(P.postMax);
+  updateChunks();
+  events.emit('pos:preset', { preset: name });
+}
+function stepPreset(dir) {
+  const order = ['baixo', 'medio', 'alto'];
+  const i = order.indexOf(qualityPreset);
+  const n = order[Math.min(2, Math.max(0, i + dir))];
+  if (n !== qualityPreset) applyPreset(n, false);
+}
 let lastFps = 0, diagOpen = false, diagTimer = null, diagTraffic = true;
 let adaptEvals = 0, goodStreak = 0;
 function applyPostLevel(level) {
   postLevel = THREE.MathUtils.clamp(level, -1, 2);
   const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
-  const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel]);
+  const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel] * resScale);
   renderer.setPixelRatio(cap);
   if (composer) {
     composer.setPixelRatio(cap);
@@ -2266,14 +2314,24 @@ function applyPostLevel(level) {
   events.emit('pos:quality', { level: postLevel });
 }
 function adaptQuality(fps) {
-  if (!composer) return;
   adaptEvals++;
   if (adaptEvals <= 2) return; // aquece (loading/streaming inicial não conta)
-  if (fps < 28 && postLevel > -1) { applyPostLevel(postLevel - 1); goodStreak = 0; }
-  else if (fps < 45 && postLevel === 2) { applyPostLevel(1); goodStreak = 0; }
-  else if (fps >= 58) {
+  if (fps < 25) {
+    goodStreak = 0;
+    if (resScale > 0.75) { resScale = Math.max(0.75, resScale - 0.125); applyResScale(); }
+    else if (!presetManual && qualityPreset !== 'baixo') stepPreset(-1);
+    else if (composer && postLevel > -1) applyPostLevel(postLevel - 1);
+  } else if (fps < 45) {
+    goodStreak = 0;
+    if (composer && postLevel === 2) applyPostLevel(1);
+  } else if (fps >= 58) {
     goodStreak++;
-    if (goodStreak >= 3 && postLevel < 2) { applyPostLevel(postLevel + 1); goodStreak = 0; }
+    if (goodStreak >= 3) {
+      if (resScale < 1) { resScale = Math.min(1, resScale + 0.125); applyResScale(); }
+      else if (!presetManual && qualityPreset !== 'alto') stepPreset(1);
+      else if (composer && postLevel < PRESETS[qualityPreset].postMax) applyPostLevel(postLevel + 1);
+      goodStreak = 0;
+    }
   } else goodStreak = 0;
 }
 let gtaoPass = null;
@@ -2350,13 +2408,18 @@ async function teleportToLocality(query) {
   carState.x = px; carState.z = pz; carState.speed = 0; carState.steer = 0;
   const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
   playerState.x = px - fx * 3.0; playerState.z = pz - fz * 3.0;
-  playerState.y = terrainHeight(playerState.x, playerState.z);
+  playerState.y = roadHeightAt(playerState.x, playerState.z); // mesma altura da pista (não enterra em encosta)
   playerState.vy = 0; playerState.vel = 0; playerState.steer = 0;
   playerState.heading = Math.atan2(-fx, -fz);
   controlMode = 'foot';
   if (player) player.group.visible = true;
   if (physics && playerBody) playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
   camYaw = playerState.heading;
+  camPos.set(
+    playerState.x + Math.sin(camYaw) * Math.cos(camPitch) * footCamDist,
+    playerState.y + 1.6 + Math.sin(camPitch) * footCamDist,
+    playerState.z + Math.cos(camYaw) * footCamDist
+  );
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
   updateChunks();
   teleporting = false;
@@ -2653,6 +2716,7 @@ async function init() {
     composer.addPass(new OutputPass());
     console.log('[pos] EffectComposer + GTAO + bloom ativos');
     applyPostLevel(postLevel);
+    applyPreset('medio', false);
     try { renderer.compile(scene, camera); } catch {} // shaders prontos no loading, sem hitch no F3/play
   } catch (e) {
     console.warn('[pos] pos-processamento indisponivel, render direto', e);
@@ -3221,7 +3285,7 @@ function updateDiagPanel() {
   const info = renderer.info;
   const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
   el.textContent =
-    `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós nível ${postLevel} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
+    `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós ${postLevel} · ${qualityPreset} · res ${resScale.toFixed(2)} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
     `draw calls ${info.render.calls} · tris ${(info.render.triangles / 1000).toFixed(0)}k · geom ${info.memory.geometries} · tex ${info.memory.textures}\n` +
     `heap JS ${heap} MB · blocos ${loadedChunks.size} · NPC ${npcManager?.npcs.length ?? '-'} · ped ${pedManager?.walkers.length ?? '-'} · tráfego ${trafficManager?.cars.length ?? '-'}`;
   document.querySelectorAll('#diag-panel [data-diag]').forEach((b) => {
@@ -3241,6 +3305,14 @@ function initDiagPanel() {
       else if (k === 'bloom' && bloomPass) bloomPass.enabled = !bloomPass.enabled;
       else if (k === 'shadow') sun.castShadow = !sun.castShadow;
       else if (k === 'traffic') diagTraffic = !diagTraffic;
+      updateDiagPanel();
+    });
+  });
+  document.querySelectorAll('#diag-panel [data-preset]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const p = b.dataset.preset;
+      if (p === 'auto') { presetManual = false; applyPreset(qualityPreset, false); }
+      else applyPreset(p, true);
       updateDiagPanel();
     });
   });

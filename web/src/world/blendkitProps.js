@@ -231,7 +231,8 @@ export async function loadCityKit() {
         const manifest = await res.json();
         const loader = makeLoader();
         const kit = {};
-        await Promise.all(Object.entries(manifest).map(async ([key, entry]) => {
+        // sequencial: pico de memória do boot cai (nada de 9 GLBs decodificando juntos)
+        for (const [key, entry] of Object.entries(manifest)) {
           try {
             const gltf = await loader.loadAsync(`./assets/blendkit/${entry.file}`);
             const byLength = key === 'car';
@@ -240,7 +241,7 @@ export async function loadCityKit() {
           } catch {
             // peça faltando: o jogo cai pro procedural dela
           }
-        }));
+        }
         cityKit = kit;
         return kit;
       } catch {

@@ -10,6 +10,7 @@ export class PedestrianManager {
     this.scene = scene;
     this.deps = deps; // {terrainHeight, getGraph, pointOnRoadNear, makeRocketboxWalker?() -> {group, mixer}|null}
     this.walkers = [];
+    this.maxWalkers = 8;
     this.spawnTimer = 0;
   }
 
@@ -70,7 +71,7 @@ export class PedestrianManager {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = 1.0;
-      if (this.walkers.length < 8) this.spawnOne(focus); // teto menor: pedestre Rocketbox é malha pesada animada
+      if (this.walkers.length < (this.maxWalkers ?? 8)) this.spawnOne(focus); // teto por preset (Baixo 5 / Médio 8 / Alto 12)
     }
     for (let i = this.walkers.length - 1; i >= 0; i--) {
       const w = this.walkers[i];
