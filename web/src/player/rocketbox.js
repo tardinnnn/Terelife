@@ -144,7 +144,14 @@ export function decimateSkinnedGeometry(geo, cell) {
 }
 
 export async function loadRocketboxModel(id) {
-  if (!modelCache.has(id)) modelCache.set(id, loadAvatarRaw(id));
+  if (!modelCache.has(id)) {
+    modelCache.set(id, loadAvatarRaw(id));
+    while (modelCache.size > 3) {
+      const oldest = modelCache.keys().next().value;
+      if (oldest === id) break;
+      modelCache.delete(oldest); // clones já feitos seguem vivos pelas referências
+    }
+  }
   const src = await modelCache.get(id);
   const model = cloneSkinned(src);
   fixMaterials(model);

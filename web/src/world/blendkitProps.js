@@ -345,33 +345,42 @@ function mergeStaticScene(src) {
   return group;
 }
 
-function normalizedClone(src, targetH) {
+function normalizedClone(src, targetH, decimateCell = 0) {
   const obj = mergeStaticScene(src);
   obj.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3());
   if (size.y > 0.001) obj.scale.setScalar(targetH / size.y);
+  if (decimateCell > 0) {
+    obj.updateMatrixWorld(true);
+    obj.traverse((o) => {
+      if (!o.isMesh || !o.geometry?.attributes?.uv) return;
+      const geo = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+      const tris = geo.attributes.position.count / 3;
+      if (tris > 1200) o.geometry = decimateGeoUV(geo, decimateCell);
+    });
+  }
   return { obj, box };
 }
 
 // Props estáticos do Mirante (cadeiras/mesa/postes da 1ª leva, manifest.json)
 const SLOTS = [
-  { slot: 'streetLamp', dx: -5.5, dz: 2.5, ry: 0, targetH: 3.4 },
-  { slot: 'streetLamp', dx: 5.5, dz: 7.5, ry: 0, targetH: 3.4 },
-  { slot: 'cafeTable', dx: 3.4, dz: 1.2, ry: 0.4, targetH: 0.75 },
-  { slot: 'cafeChair', dx: 2.4, dz: 0.6, ry: 2.6, targetH: 0.82 },
-  { slot: 'cafeChair', dx: 4.4, dz: 1.9, ry: -0.8, targetH: 0.82 },
+  { slot: 'streetLamp', dx: -5.5, dz: 2.5, ry: 0, targetH: 3.4, decimate: 0.02 },
+  { slot: 'streetLamp', dx: 5.5, dz: 7.5, ry: 0, targetH: 3.4, decimate: 0.02 },
+  { slot: 'cafeTable', dx: 3.4, dz: 1.2, ry: 0.4, targetH: 0.75, decimate: 0.02 },
+  { slot: 'cafeChair', dx: 2.4, dz: 0.6, ry: 2.6, targetH: 0.82, decimate: 0.015 },
+  { slot: 'cafeChair', dx: 4.4, dz: 1.9, ry: -0.8, targetH: 0.82, decimate: 0.015 },
 ];
 
-// Detalhes de cidade da citykit no entorno do Mirante (banco, lixeira, ciclovia, carrinho)
+// Detalhes de cidade da citykit no entorno do Mirante (banco, lixeira, semáforo,
+// carrinho e UMA árvore: o terraço do spawn é o ponto mais pesado do mapa, então
+// o excesso de props/árvores de alto poli foi cortado daqui).
 const CITY_SLOTS = [
   { key: 'bench', dx: -2.8, dz: 4.2, ry: 0.5, targetH: 0.85 },
   { key: 'bin', dx: -2.2, dz: 3.4, ry: 0, targetH: 0.7 },
-  { key: 'bikeRack', dx: -5.2, dz: 0.8, ry: 0.15, targetH: 0.55 },
   { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
   { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
   { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2, tint: [0.72, 1.06, 0.66] },
-  { key: 'tree', dx: 8.0, dz: 9.0, ry: 2.4, targetH: 5.2, tint: [0.72, 1.06, 0.66] },
 ];
 
 // anchor: {x, z, heading (carro: fx=sin, fz=-cos), heightAt(x,z)}
@@ -381,12 +390,21 @@ export async function loadBlendkitProps(scene, anchor) {
   let placed = 0;
 
   const placeClone = (srcScene, s) => {
-    const { obj, box } = normalizedClone(srcScene, s.targetH);
+    const { obj, box } = normalizedClone(srcScene, s.targetH, s.decimate || 0);
     if (s.tint) {
+      const clonedMats = new Map();
+      const tinted = (m) => {
+        if (!m?.color) return m;
+        if (!clonedMats.has(m.uuid)) {
+          const copy = m.clone();
+          copy.color.multiply(new THREE.Color(s.tint[0], s.tint[1], s.tint[2]));
+          clonedMats.set(m.uuid, copy);
+        }
+        return clonedMats.get(m.uuid);
+      };
       obj.traverse((o) => {
         if (!o.isMesh) return;
-        const mats = Array.isArray(o.material) ? o.material : [o.material];
-        for (const m of mats) m?.color?.multiply(new THREE.Color(s.tint[0], s.tint[1], s.tint[2]));
+        o.material = Array.isArray(o.material) ? o.material.map(tinted) : tinted(o.material);
       });
     }
     const size = box.getSize(new THREE.Vector3());
@@ -424,14 +442,25 @@ export async function loadBlendkitProps(scene, anchor) {
     // sem manifesto: segue pros slots da citykit
   }
 
-  // citykit (banco, lixeira, ciclovia, semáforo, carrinho)
+  // citykit (banco, lixeira, semáforo, carrinho, árvore): usa as partes já
+  // assadas/decimadas do bake em vez da cena crua do GLB.
   const kit = await loadCityKit();
   if (kit) {
     for (const s of CITY_SLOTS) {
       const part = kit[s.key];
-      if (!part?.rawScene) continue;
+      if (!part?.rawScene && !part?.parts?.length) continue;
       try {
-        placeClone(part.rawScene, s);
+        if (part.parts?.length) {
+          const group = new THREE.Group();
+          for (const p of part.parts) {
+            const mesh = new THREE.Mesh(p.geometry, p.material);
+            mesh.castShadow = true;
+            group.add(mesh);
+          }
+          placeClone(group, s);
+        } else {
+          placeClone(part.rawScene, s);
+        }
       } catch {
         // segue sem ela
       }

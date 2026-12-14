@@ -2407,9 +2407,15 @@ async function teleportToLocality(query) {
   if (q === 'mirante') {
     const w = toWorld(SPAWN.lon, SPAWN.lat); wx = w.x; wz = w.z;
   } else {
-    const f = localityFeatures.find((ft) => ((ft.properties.list_name || ft.properties.name || '').toLowerCase().includes(q)));
-    if (!f) return false;
-    const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]); wx = w.x; wz = w.z;
+    // alvo certo: nome exato primeiro, depois o mais perto do spawn, sempre dentro do DEM fino
+    const spawnW = toWorld(SPAWN.lon, SPAWN.lat);
+    const candidates = localityPoints
+      .filter((p) => p.name.toLowerCase().includes(q))
+      .map((p) => ({ w: p, exact: p.name.toLowerCase() === q ? 0 : 1, d: Math.hypot(p.x - spawnW.x, p.z - spawnW.z) }))
+      .filter((c) => !DEM || (c.w.x >= DEM.minX && c.w.x <= DEM.minX + (DEM.nx - 1) * DEM.cell && c.w.z >= DEM.minZ && c.w.z <= DEM.minZ + (DEM.nz - 1) * DEM.cell))
+      .sort((a, b) => (a.exact - b.exact) || (a.d - b.d));
+    if (!candidates.length) return false;
+    wx = candidates[0].w.x; wz = candidates[0].w.z;
   }
   // carrega os blocos do destino antes de soltar carro/jogador (senão o snap
   // caía no fallback de blocos distantes e o teleporte "não ia")
@@ -2476,6 +2482,7 @@ async function init() {
       const w = toWorld(f.geometry.coordinates[0], f.geometry.coordinates[1]);
       return { name: f.properties.list_name || f.properties.name, x: w.x, z: w.z };
     });
+  localityPoints.push({ name: 'Centro', ...toWorld(-42.96754, -22.41139) }); // centroide comercial mais denso (places_merged)
   await loadDEM();
   // DEM distante (anel até a baía) carrega depois que o jogo abrir — fundo não segura o boot
   try {
@@ -3428,7 +3435,7 @@ function missionSetStage(stage) {
   if (caramelo) caramelo.state.mode = stage === 0 ? 'flee' : 'follow';
   if (stage === 1) spawnFiscal();
   if (stage === 2) removeFiscal();
-  if (stage === 3) mission.target = findSnackTarget();
+  if (stage === 2) mission.target = findSnackTarget();
   updateObjectiveLine();
   events.emit('mission:stage', { stage });
 }
