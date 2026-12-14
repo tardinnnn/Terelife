@@ -1,0 +1,46 @@
+"""Servidor local do protótipo web (substitui `py -m http.server`).
+
+O http.server da stdlib tem fila de conexão curtíssima (5) e o navegador
+abre dezenas de conexões paralelas (módulos, worker, chunks, texturas) —
+o excesso era recusado com "connection refused" intermitente. Aqui:
+ThreadingHTTPServer com fila de 128, escutando em 127.0.0.1.
+
+Uso:  py tools\\serve.py [porta]   (default 8765)
+"""
+import functools
+import http.server
+import socket
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+    allow_reuse_address = True
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        # sem Nagle: header+body em segmentos minúsculos do loopback
+        # somavam centenas de ms por request (delayed ACK)
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+    handler = functools.partial(Handler, directory=str(WEB))
+    with Server(("127.0.0.1", port), handler) as srv:
+        print(f"Terelife em http://127.0.0.1:{port}/  (Ctrl+C para parar)")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

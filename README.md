@@ -36,7 +36,7 @@ Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-ce
 cd C:\Bruna\Terelife
 py tools\fetch_osm.py       # só na primeira vez / pra atualizar os dados
 py tools\process_osm.py
-py -m http.server 8765 --directory web
+py tools\serve.py
 ```
 Depois abra http://localhost:8765 — **WASD/setas** dirigir, **Espaço** freio de mão,
 **C** câmera, **R** voltar ao spawn. (Requer internet: Three.js vem de CDN.)
