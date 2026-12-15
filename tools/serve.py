@@ -42,9 +42,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    handler = functools.partial(Handler, directory=str(WEB))
+    # segundo argumento opcional: raiz servida (default web/; "dist" = build de produção)
+    webroot = Path(sys.argv[2]) if len(sys.argv) > 2 else WEB
+    if not webroot.is_absolute():
+        webroot = ROOT / webroot
+    handler = functools.partial(Handler, directory=str(webroot))
     with Server(("127.0.0.1", port), handler) as srv:
-        print(f"Terelife em http://127.0.0.1:{port}/  (Ctrl+C para parar)")
+        print(f"Terelife em http://127.0.0.1:{port}/  (raiz: {webroot.name})  (Ctrl+C para parar)")
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

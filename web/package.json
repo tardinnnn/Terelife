@@ -6,6 +6,7 @@
   "scripts": {
     "build": "py ../tools/build.py",
     "build:dry": "py ../tools/build.py --dry-run",
+    "build:prod": "node ../tools/build_prod.mjs",
     "serve": "py ../tools/serve.py",
     "start": "py ../tools/serve.py",
     "lint": "eslint .",
@@ -17,6 +18,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3"
   }

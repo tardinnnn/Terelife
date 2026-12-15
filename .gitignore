@@ -7,6 +7,8 @@ data/dem/ibge/
 web/chunks/
 # blocos de streaming gerados (regenerável com: py tools\build.py --only chunks500)
 web/chunks500/
+# build de produção (regenerável com: npm run build:prod)
+dist/
 
 __pycache__/
 *.pyc
