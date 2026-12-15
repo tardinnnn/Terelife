@@ -1,0 +1,33 @@
+{
+  "presets": {
+    "baixo": { "postMax": 0, "shadowMap": 512, "shadowR": 90, "full": 1, "load": 3, "unload": 3, "trees": 45, "bkTrees": 6, "peds": 5 },
+    "medio": { "postMax": 1, "shadowMap": 1024, "shadowR": 140, "full": 2, "load": 4, "unload": 4, "trees": 90, "bkTrees": 10, "peds": 8 },
+    "alto": { "postMax": 2, "shadowMap": 2048, "shadowR": 160, "full": 3, "load": 5, "unload": 6, "trees": 130, "bkTrees": 14, "peds": 12 }
+  },
+  "roadWidths": {
+    "motorway": 13,
+    "trunk": 12,
+    "primary": 10.5,
+    "secondary": 8.5,
+    "tertiary": 7,
+    "unclassified": 6,
+    "residential": 5.6,
+    "living_street": 5,
+    "service": 3.8,
+    "track": 3,
+    "pedestrian": 4,
+    "path": 1.8,
+    "footway": 1.6,
+    "steps": 2,
+    "cycleway": 2.4,
+    "crossing": 2,
+    "construction": 5,
+    "trunk_link": 10,
+    "primary_link": 8,
+    "secondary_link": 7,
+    "tertiary_link": 6,
+    "motorway_link": 8
+  },
+  "spawn": { "lat": -22.46266, "lon": -42.987 },
+  "miranteRect": { "a0": -1250, "a1": 1650, "c0": -650, "c1": 2550 }
+}

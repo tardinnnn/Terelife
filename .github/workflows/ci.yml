@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Sintaxe dos scripts Python
+        run: python3 -m compileall -q tools
+
+      - name: JSONs de dados válidos
+        run: |
+          python3 -m json.tool web/data/config.json > /dev/null
+          python3 -m json.tool web/data/missions/mission01.json > /dev/null
+          python3 -m json.tool web/data/dialogs/pt-br.json > /dev/null
+
+      - name: Plano do build (dry-run)
+        run: python3 tools/build.py --dry-run
+
+      - name: "Dependências (dev: eslint/prettier)"
+        working-directory: web
+        run: npm ci
+
+      - name: Sintaxe do jogo
+        working-directory: web
+        run: npm run check
+
+      - name: Lint (ESLint)
+        working-directory: web
+        run: npm run lint
+
+      - name: Testes unitários
+        working-directory: web
+        run: npm test
+
+      - name: Smoke (abre o jogo sem erro de console)
+        working-directory: web
+        run: npm run smoke
+        env:
+          SMOKE_TIMEOUT_MS: "120000"

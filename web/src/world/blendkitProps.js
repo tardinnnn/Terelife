@@ -93,6 +93,22 @@ export function prepareGlbScene(scene) {
       geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
     }
     o.material = Array.isArray(o.material) ? o.material.map(simplifyMaterial) : simplifyMaterial(o.material);
+    // guarda do canal de UV: textura em channel N exige o atributo uvN na
+    // geometria — sem ele o three gera shader referenciando uvN não declarado
+    // ("'uv2': undeclared identifier") e o objeto sai preto/não desenha.
+    // O bake preserva uv1/uv2, mas asset futuro com canal faltando perde só
+    // aquela textura, não o objeto.
+    for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
+      if (!m) continue;
+      for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+        const tex = m[slot];
+        if (tex && tex.channel > 0 && !geo.attributes[`uv${tex.channel}`]) {
+          console.warn(`[glb] textura ${slot} (canal ${tex.channel}) sem atributo uv${tex.channel} no modelo — descartando o slot`);
+          m[slot] = null;
+          m.needsUpdate = true;
+        }
+      }
+    }
   });
   return scene;
 }
@@ -132,9 +148,17 @@ function decimateGeo(geo, cell) {
     colors[i * 3 + 2] = rep.b / rep.n;
   });
   const indices = [];
-  for (let i = 0; i + 2 < pos.count; i += 3) {
-    const a = remap[i], b = remap[i + 1], c = remap[i + 2];
-    if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+  const srcIdx = geo.index ? geo.index.array : null; // idem decimateGeoUV: respeitar geometria indexada
+  if (srcIdx) {
+    for (let i = 0; i + 2 < srcIdx.length; i += 3) {
+      const a = remap[srcIdx[i]], b = remap[srcIdx[i + 1]], c = remap[srcIdx[i + 2]];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
+  } else {
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -150,6 +174,7 @@ function decimateGeoUV(geo, cell) {
   const pos = geo.attributes.position;
   const uv = geo.attributes.uv;
   const uv1 = geo.attributes.uv1;
+  const uv2 = geo.attributes.uv2; // material mapeado no canal 2 (ex.: suporte de bike) quebra o shader sem este atributo
   const clusters = new Map();
   const reps = [];
   const remap = new Uint32Array(pos.count);
@@ -157,17 +182,19 @@ function decimateGeoUV(geo, cell) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     const key = (Math.floor(x / cell) + 1000) + (Math.floor(y / cell) + 1000) * 4096 + (Math.floor(z / cell) + 1000) * 16777216;
     let idx = clusters.get(key);
-    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, u1: 0, v1: 0, n: 0 }); }
+    if (idx === undefined) { idx = reps.length; clusters.set(key, idx); reps.push({ x: 0, y: 0, z: 0, u: 0, v: 0, u1: 0, v1: 0, u2: 0, v2: 0, n: 0 }); }
     const rep = reps[idx];
     rep.x += x; rep.y += y; rep.z += z;
     if (uv) { rep.u += uv.getX(i); rep.v += uv.getY(i); }
     if (uv1) { rep.u1 += uv1.getX(i); rep.v1 += uv1.getY(i); }
+    if (uv2) { rep.u2 += uv2.getX(i); rep.v2 += uv2.getY(i); }
     rep.n++;
     remap[i] = idx;
   }
   const positions = new Float32Array(reps.length * 3);
   const uvs = new Float32Array(reps.length * 2);
   const uvs1 = uv1 ? new Float32Array(reps.length * 2) : null;
+  const uvs2 = uv2 ? new Float32Array(reps.length * 2) : null;
   reps.forEach((rep, i) => {
     positions[i * 3] = rep.x / rep.n;
     positions[i * 3 + 1] = rep.y / rep.n;
@@ -175,16 +202,30 @@ function decimateGeoUV(geo, cell) {
     uvs[i * 2] = rep.u / rep.n;
     uvs[i * 2 + 1] = rep.v / rep.n;
     if (uvs1) { uvs1[i * 2] = rep.u1 / rep.n; uvs1[i * 2 + 1] = rep.v1 / rep.n; }
+    if (uvs2) { uvs2[i * 2] = rep.u2 / rep.n; uvs2[i * 2 + 1] = rep.v2 / rep.n; }
   });
   const indices = [];
-  for (let i = 0; i + 2 < pos.count; i += 3) {
-    const a = remap[i], b = remap[i + 1], c = remap[i + 2];
-    if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+  // geometria INDEXADA (ex.: saída de uma decimação anterior, o LOD0 que vira
+  // LOD1): os triângulos vêm do índice, não de triplas sequenciais de vértices —
+  // tratar como não-indexada criava triângulos longos atravessando a cena
+  // (fragmentos pretos/pirâmides no horizonte).
+  const srcIdx = geo.index ? geo.index.array : null;
+  if (srcIdx) {
+    for (let i = 0; i + 2 < srcIdx.length; i += 3) {
+      const a = remap[srcIdx[i]], b = remap[srcIdx[i + 1]], c = remap[srcIdx[i + 2]];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
+  } else {
+    for (let i = 0; i + 2 < pos.count; i += 3) {
+      const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+      if (a !== b && b !== c && a !== c) indices.push(a, b, c);
+    }
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   if (uvs1) out.setAttribute('uv1', new THREE.BufferAttribute(uvs1, 2));
+  if (uvs2) out.setAttribute('uv2', new THREE.BufferAttribute(uvs2, 2));
   out.setIndex(indices);
   out.computeVertexNormals();
   out.computeBoundingBox();
@@ -246,7 +287,24 @@ function bakeParts(scene, target, byLength = false, decimateCell = 0) {
       const ext = byLength ? Math.max(union.size[0], union.size[2]) : union.size[1];
       if (Number.isFinite(ext) && ext > 0.001) {
         const fixK = target / ext;
-        const cen = [(union.min[0] + union.max[0]) / 2, (union.min[2] + union.max[2]) / 2];
+        // Fora do modo carro, centro pela peça de MAIOR volume: a árvore BK tem
+        // um quad "Ground" de 46 m no autoral que puxava o centro da união e
+        // deixava a copa deslocada ~7 m da origem (fragmentos ao redor do
+        // spawn, árvore fora do ponto nas instâncias). Peças montadas nunca
+        // têm o maior volume longe do centro do conjunto.
+        let cen = [(union.min[0] + union.max[0]) / 2, (union.min[2] + union.max[2]) / 2];
+        if (!byLength && parts.length > 1) {
+          let bestVol = -1;
+          for (const p of parts) {
+            p.geometry.computeBoundingBox();
+            const bb = p.geometry.boundingBox;
+            const v = (bb.max.x - bb.min.x) * (bb.max.y - bb.min.y) * (bb.max.z - bb.min.z);
+            if (v > bestVol) {
+              bestVol = v;
+              cen = [(bb.min.x + bb.max.x) / 2, (bb.min.z + bb.max.z) / 2];
+            }
+          }
+        }
         for (const p of parts) {
           p.geometry.translate(-cen[0], -union.min[1], -cen[1]);
           p.geometry.scale(fixK, fixK, fixK);
@@ -276,15 +334,98 @@ function bakeParts(scene, target, byLength = false, decimateCell = 0) {
         carr[i * 3] = col.r; carr[i * 3 + 1] = col.g; carr[i * 3 + 2] = col.b;
       }
       geo.setAttribute('color', new THREE.BufferAttribute(carr, 3));
-      geos.push(geo);
+      geos.push({ geo, material: part.material });
     }
-    let mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
-    if (mergedGeo && mergedGeo.attributes.position.count > 90000) {
-      mergedGeo = decimateGeo(mergedGeo, 0.07);
+    // Vidro separado: triângulo com texel escuro do atlas acima da linha de
+    // cintura (e não-horizontal) vira malha translúcida. Sem isso a cabine é
+    // caixa opaca e ocupante nenhum aparece sentado (o Caramelo saía pelo teto).
+    let hMin = Infinity, hMax = -Infinity;
+    for (const { geo } of geos) {
+      geo.computeBoundingBox();
+      hMin = Math.min(hMin, geo.boundingBox.min.y); hMax = Math.max(hMax, geo.boundingBox.max.y);
     }
-    if (mergedGeo) {
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 });
-      return { parts: [{ geometry: mergedGeo, material: mat }], rawScene: scene, heightM: size.y * k, lengthM: target };
+    const beltY = hMin + (hMax - hMin) * 0.52;
+    const samplers = new WeakMap();
+    const samplerFor = (mat) => {
+      if (samplers.has(mat)) return samplers.get(mat);
+      let out = null;
+      try {
+        const img = mat?.map?.image;
+        if (img && img.width > 0) {
+          const c = document.createElement('canvas');
+          c.width = c.height = 256;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, 256, 256);
+          out = ctx.getImageData(0, 0, 256, 256).data;
+        }
+      } catch { out = null; }
+      samplers.set(mat, out);
+      return out;
+    };
+    const splitGlass = ({ geo, material }) => {
+      const isWheel = (material?.name || '').toLowerCase().includes('wheel');
+      const samp = isWheel ? null : samplerFor(material);
+      if (!samp) return [geo, null];
+      const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv, colA = geo.attributes.color, uv1 = geo.attributes.uv1;
+      const mk = () => ({ position: [], normal: [], uv: [], color: [], uv1: [] });
+      const body = mk(), glass = mk();
+      const pushV = (dst, i) => {
+        dst.position.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        dst.normal.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+        dst.uv.push(uv.getX(i), uv.getY(i));
+        dst.color.push(colA.getX(i), colA.getY(i), colA.getZ(i));
+        if (uv1) dst.uv1.push(uv1.getX(i), uv1.getY(i));
+      };
+      const toGeo = (a) => {
+        if (!a.position.length) return null;
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(a.position, 3));
+        g.setAttribute('normal', new THREE.Float32BufferAttribute(a.normal, 3));
+        g.setAttribute('uv', new THREE.Float32BufferAttribute(a.uv, 2));
+        g.setAttribute('color', new THREE.Float32BufferAttribute(a.color, 3));
+        if (uv1) g.setAttribute('uv1', new THREE.Float32BufferAttribute(a.uv1, 2));
+        g.computeBoundingBox(); g.computeBoundingSphere();
+        return g;
+      };
+      for (let i = 0; i + 2 < pos.count; i += 3) {
+        const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+        let isGlass = false;
+        if (cy > beltY) {
+          let fu = ((uv.getX(i) + uv.getX(i + 1) + uv.getX(i + 2)) / 3) % 1;
+          let fv = ((uv.getY(i) + uv.getY(i + 1) + uv.getY(i + 2)) / 3) % 1;
+          if (fu < 0) fu += 1;
+          if (fv < 0) fv += 1;
+          const px = Math.min(255, Math.round(fu * 255));
+          const py = Math.min(255, Math.round(fv * 255));
+          const o = (py * 256 + px) * 4;
+          const lum = (0.299 * samp[o] + 0.587 * samp[o + 1] + 0.114 * samp[o + 2]) / 255;
+          const nyAbs = Math.abs((nor.getY(i) + nor.getY(i + 1) + nor.getY(i + 2)) / 3);
+          isGlass = lum < 0.30 && nyAbs < 0.85; // vidro: escuro e (quase) vertical/inclinado — não teto nem tampo horizontal
+        }
+        const dst = isGlass ? glass : body;
+        pushV(dst, i); pushV(dst, i + 1); pushV(dst, i + 2);
+      }
+      return [toGeo(body), toGeo(glass)];
+    };
+    const bodyGeos = [], glassGeos = [];
+    for (const entry of geos) {
+      const [b, g] = splitGlass(entry);
+      if (b) bodyGeos.push(b);
+      if (g) glassGeos.push(g);
+    }
+    const outParts = [];
+    if (bodyGeos.length) {
+      let mergedGeo = bodyGeos.length > 1 ? mergeGeometries(bodyGeos, false) : bodyGeos[0];
+      if (mergedGeo && mergedGeo.attributes.position.count > 90000) mergedGeo = decimateGeo(mergedGeo, 0.07);
+      if (mergedGeo) outParts.push({ geometry: mergedGeo, material: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 }) });
+    }
+    if (glassGeos.length) {
+      let glassGeo = glassGeos.length > 1 ? mergeGeometries(glassGeos, false) : glassGeos[0];
+      if (glassGeo && glassGeo.attributes.position.count > 90000) glassGeo = decimateGeo(glassGeo, 0.07);
+      if (glassGeo) outParts.push({ geometry: glassGeo, material: new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.45, roughness: 0.15, metalness: 0.25, depthWrite: false, side: THREE.DoubleSide }) });
+    }
+    if (outParts.length) {
+      return { parts: outParts, rawScene: scene, heightM: size.y * k, lengthM: target };
     }
   }
   // Demais peças: funde por material (árvore do kit tem 72 meshes de 2 malhas).
@@ -296,13 +437,15 @@ function bakeParts(scene, target, byLength = false, decimateCell = 0) {
   const merged = [];
   for (const [material, geos] of byMat) {
     const needUv1 = geos.some((g) => g.attributes.uv1);
+    const needUv2 = geos.some((g) => g.attributes.uv2);
     const norm = geos.map((g) => {
       let geo = g.index ? g.toNonIndexed() : g;
       for (const attr of Object.keys(geo.attributes)) {
-        if (!['position', 'normal', 'uv', 'uv1'].includes(attr)) delete geo.attributes[attr];
+        if (!['position', 'normal', 'uv', 'uv1', 'uv2'].includes(attr)) delete geo.attributes[attr];
       }
       if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
       if (needUv1 && !geo.attributes.uv1) geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
+      if (needUv2 && !geo.attributes.uv2) geo.setAttribute('uv2', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
       if (!geo.attributes.normal) geo.computeVertexNormals();
       return geo;
     });
@@ -364,7 +507,10 @@ export async function loadCityKit() {
 export function getTreeLODParts() {
   const tree = cityKit?.tree;
   if (!tree?.parts?.length) return null;
-  const lod1 = tree.parts.map((p) => ({ geometry: decimateGeoUV(p.geometry, 0.6), material: p.material }));
+  // Sem LOD1 decimado: voxel de 0,6 m sobre a copa colapsava quase todos os
+  // triângulos (fragmentos pretos no horizonte). LOD0 até o impostor (>130 m)
+  // custa pouco — o culling por instância já corta o que não aparece.
+  const lod1 = tree.parts.map((p) => ({ geometry: p.geometry, material: p.material }));
   return { lod0: tree.parts, lod1 };
 }
 
@@ -435,12 +581,14 @@ function mergeStaticScene(src) {
   for (const [mat, geos] of byMat) {
     const hasUv = geos.every((g) => g.attributes.uv);
     const hasUv1 = geos.some((g) => g.attributes.uv1);
+    const hasUv2 = geos.some((g) => g.attributes.uv2);
     for (const g of geos) {
       for (const a of Object.keys(g.attributes)) {
-        if (!['position', 'normal'].includes(a) && !(hasUv && a === 'uv') && !(hasUv1 && a === 'uv1')) delete g.attributes[a];
+        if (!['position', 'normal'].includes(a) && !(hasUv && a === 'uv') && !(hasUv1 && a === 'uv1') && !(hasUv2 && a === 'uv2')) delete g.attributes[a];
       }
       if (hasUv && !g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (hasUv1 && !g.attributes.uv1) g.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      if (hasUv2 && !g.attributes.uv2) g.setAttribute('uv2', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       if (!g.attributes.normal) g.computeVertexNormals();
     }
     const mergedGeo = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
@@ -488,7 +636,9 @@ const CITY_SLOTS = [
   { key: 'bin', dx: -2.2, dz: 3.4, ry: 0, targetH: 0.7 },
   { key: 'trafficLight', dx: 6.4, dz: 8.5, ry: 0, targetH: 3.6 },
   { key: 'foodCart', dx: 6.2, dz: 3.6, ry: -0.5, targetH: 2.3 },
-  { key: 'tree', dx: -7.5, dz: 5.0, ry: 0.7, targetH: 5.2, tint: [0.72, 1.06, 0.66] },
+  // tint clareando (era escurecendo): a textura da copa já é escura e o lado
+  // sombreado virava fragmentos pretos ao redor do spawn
+  { key: 'tree', dx: -8.5, dz: 11.0, ry: 0.7, targetH: 5.2, tint: [1.35, 1.5, 1.2] }, // longe o bastante pra copa inteira caber no enquadramento do spawn (antes só fragmentos no canto)
 ];
 
 // anchor: {x, z, heading (carro: fx=sin, fz=-cos), heightAt(x,z)}
@@ -506,6 +656,7 @@ export async function loadBlendkitProps(scene, anchor) {
         if (!clonedMats.has(m.uuid)) {
           const copy = m.clone();
           copy.color.multiply(new THREE.Color(s.tint[0], s.tint[1], s.tint[2]));
+          copy.envMapIntensity = 1.5; // lado sombreado não vira preto fechado
           clonedMats.set(m.uuid, copy);
         }
         return clonedMats.get(m.uuid);

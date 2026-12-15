@@ -8,25 +8,27 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import Stats from './stats.module.js?v=1';
+import Stats from './stats.module.js';
 import { events } from './src/core/events.js';
+import { input } from './src/core/input.js';
 import { gameState } from './src/core/state.js';
 import { SAVE, persistSave } from './src/core/save.js';
 import { gameClock } from './src/core/time.js';
 import { buildPlayerMesh, createPlayerState, updatePlayer, updatePlayerDrive } from './src/player/player.js';
 import { NpcManager } from './src/npc/npc.js';
-import { CombatSystem } from './src/combat/combat.js';
+import { CombatSystem, WEAPON_INFO } from './src/combat/combat.js';
 import { TrafficManager } from './src/world/traffic.js';
 import { PedestrianManager } from './src/world/pedestrians.js';
 import { buildRoadGraph } from './src/world/roadGraph.js';
-import { Caramelo } from './src/npc/caramelo.js?v=53';
+import { Caramelo } from './src/npc/caramelo.js';
 import { tryLoadGlbAvatar, applyAppearanceMorphs } from './src/player/avatarGlb.js';
 import {
   ROCKETBOX_AVATARS, loadRocketboxModel, loadRocketboxClips, loadRocketboxWalkClips, decimateSkinnedGeometry,
   normalizeAvatar, RocketboxRig, cloneRocketboxWalker,
 } from './src/player/rocketbox.js';
-import { StorefrontManager, fictionalBrandName } from './src/world/storefront.js';
-import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh, getTreeLODParts, makeTreeImpostor } from './src/world/blendkitProps.js?v=54';
+import { StorefrontManager, fictionalBrandName, storefrontTexture } from './src/world/storefront.js';
+import { Minimap } from './src/world/minimap.js';
+import { loadBlendkitProps, loadCityKit, getCityKit, makeCityKitCarMesh, getTreeLODParts, makeTreeImpostor } from './src/world/blendkitProps.js';
 import { InstancedMesh2 } from '@three.ez/instanced-mesh';
 import RAPIER from './vendor/rapier.es.js';
 
@@ -43,6 +45,13 @@ const ORIGIN = { lat: -22.4374, lon: -42.9777 }; // ponto médio Centro <-> Mira
 const METERS_PER_DEG_LAT = 111320;
 const METERS_PER_DEG_LON = 111320 * Math.cos(THREE.MathUtils.degToRad(ORIGIN.lat));
 const WORLD_HALF = 4600;
+const minimap = new Minimap(document.getElementById('minimap'), {
+  origin: ORIGIN,
+  metersPerDegLon: METERS_PER_DEG_LON,
+  metersPerDegLat: METERS_PER_DEG_LAT,
+  worldHalf: WORLD_HALF,
+  missionTargetPos: () => missionTargetPos(),
+});
 // Spawn inicial: Mirante do Soberbo (BR-116, km 92) — terraço de contemplação
 const SPAWN = { lat: -22.46266, lon: -42.98700 };
 
@@ -746,14 +755,12 @@ function updateDetailGround(sx, sz) {
 }
 
 // --- Construção da cidade ---------------------------------------------------
-const namedSegments = [];
-const minimapSegments = [];
+const namedSegments = []; // segmentos do minimapa vivem em minimap.segments (src/world/minimap.js)
 const drivableSegments = []; // {ax,az,bx,bz,width,highway,len}
 const roadPoints = [];       // amostragem pra teste de distancia (vegetacao)
 let roadFeatures = [];
 
-function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = false) {
-  const positions = [], uvs = [];
+function buildRibbonsInto(features, widthOf, y, uvPerMeter, roadProfile, positions, uvs) {
   for (const f of features) {
     const coords = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
     for (const line of coords) {
@@ -782,6 +789,11 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = f
       }
     }
   }
+}
+
+function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = false) {
+  const positions = [], uvs = [];
+  buildRibbonsInto(features, widthOf, y, uvPerMeter, roadProfile, positions, uvs);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -789,18 +801,41 @@ function buildRibbons(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = f
   return geo;
 }
 
-// buildRibbons em fatias: junta as geometrias das fatias (mesmos atributos)
+// buildRibbons em fatias: arrays compartilhados (sem mergeGeometries no fim —
+// copiar a geometria inteira do bloco de uma vez era parte do spike), com
+// normais calculadas por fatia e rendimento a cada ~6 ms de trabalho.
 async function buildRibbonsSliced(features, widthOf, y, uvPerMeter = 1 / 12, roadProfile = false, stage = 'asfalto') {
-  const geos = [];
+  const positions = [], uvs = [], normals = [];
   let bt = performance.now();
-  const SLICE = 20;
-  for (let i = 0; i < features.length; i += SLICE) {
-    geos.push(buildRibbons(features.slice(i, i + SLICE), widthOf, y, uvPerMeter, roadProfile));
-    bt = await budgetYield(bt, stage);
+  for (let i = 0; i < features.length; i++) {
+    const vStart = positions.length / 3;
+    buildRibbonsInto([features[i]], widthOf, y, uvPerMeter, roadProfile, positions, uvs);
+    const vEnd = positions.length / 3;
+    for (let v = vStart; v < vEnd; v++) normals.push(0, 0, 0);
+    for (let v = vStart; v + 2 < vEnd; v += 3) {
+      const ax = positions[v * 3], ay = positions[v * 3 + 1], az = positions[v * 3 + 2];
+      const bx = positions[(v + 1) * 3], by = positions[(v + 1) * 3 + 1], bz = positions[(v + 1) * 3 + 2];
+      const cx = positions[(v + 2) * 3], cy = positions[(v + 2) * 3 + 1], cz = positions[(v + 2) * 3 + 2];
+      const cbx = cx - bx, cby = cy - by, cbz = cz - bz;
+      const abx = ax - bx, aby = ay - by, abz = az - bz;
+      const nx = cby * abz - cbz * aby, ny = cbz * abx - cbx * abz, nz = cbx * aby - cby * abx;
+      for (let k = 0; k < 3; k++) {
+        normals[(v + k) * 3] += nx; normals[(v + k) * 3 + 1] += ny; normals[(v + k) * 3 + 2] += nz;
+      }
+    }
+    for (let v = vStart; v < vEnd; v++) {
+      const nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
+      const l = Math.hypot(nx, ny, nz) || 1;
+      normals[v * 3] = nx / l; normals[v * 3 + 1] = ny / l; normals[v * 3 + 2] = nz / l;
+    }
+    if ((i & 3) === 3) bt = await budgetYield(bt, stage);
   }
-  const full = geos.filter((g) => g.attributes.position.count > 0);
-  if (!full.length) return geos[0] || buildRibbons([], widthOf, y, uvPerMeter, roadProfile);
-  return full.length === 1 ? full[0] : mergeGeometries(full);
+  if (!positions.length) return buildRibbons([], widthOf, y, uvPerMeter, roadProfile);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  return geo;
 }
 
 async function buildBuildings(features) {
@@ -1109,10 +1144,12 @@ function buildLocalityLabels(features) {
     ctx.fillText(f.properties.list_name || f.properties.name, 256, 58, 480);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, opacity: 0.92 }));
-    sp.scale.set(34, 7.5, 1);
-    sp.position.set(w.x, terrainHeight(w.x, w.z) + 22, w.z);
-    sp.renderOrder = 20;
+    // placa baixa e com profundidade real: a +22 m, sem depthTest e por cima de
+    // tudo, a etiqueta virava painel translúcido flutuando no céu
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, opacity: 0.92 }));
+    sp.scale.set(22, 4.8, 1);
+    sp.position.set(w.x, terrainHeight(w.x, w.z) + 6, w.z);
+    sp.renderOrder = 5;
     scene.add(sp);
   }
 }
@@ -1134,7 +1171,7 @@ function buildPlacesMarkers(features) {
 function buildCar() {
   const car = new THREE.Group();
   const paint = new THREE.MeshStandardMaterial({ color: 0xb81f14, metalness: 0.6, roughness: 0.32 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x14202c, metalness: 0.4, roughness: 0.12 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x14202c, metalness: 0.4, roughness: 0.12, transparent: true, opacity: 0.38, depthWrite: false }); // vidro de verdade: o Caramelo sentado aparece dentro
   const dark = new THREE.MeshStandardMaterial({ color: 0x151517, roughness: 0.9 });
   const chrome = new THREE.MeshStandardMaterial({ color: 0xc9ced2, metalness: 0.85, roughness: 0.3 });
 
@@ -1305,21 +1342,53 @@ function removeSegsFromGrid(segs) {
     }
   }
 }
-function redisplaceCoreRect(cx, cz, recompute = true) {
+function redisplaceCoreRect(cx, cz) {
   if (!coreGroundMesh) return;
   const x0 = cx * CHUNK_CELL - 20, x1 = x0 + CHUNK_CELL + 40;
   const z0 = cz * CHUNK_CELL - 20, z1 = z0 + CHUNK_CELL + 40;
-  const pa = coreGroundMesh.geometry.attributes.position;
+  const geo = coreGroundMesh.geometry;
+  const pa = geo.attributes.position;
+  const changed = new Set();
   for (let i = 0; i < pa.count; i++) {
     const x = pa.getX(i), z = pa.getZ(i);
     if (x < x0 || x > x1 || z < z0 || z > z1) continue;
     const { along, across } = miranteLocal(x, z);
     const R = MIRANTE_RECT;
     const inside = Math.min(along - R.a0, R.a1 - along, across - R.c0, R.c1 - across);
-    pa.setY(i, terrainHeight(x, z) - 3 * sstep(0, 300, inside));
+    const ny = terrainHeight(x, z) - 3 * sstep(0, 300, inside);
+    if (Math.abs(ny - pa.getY(i)) > 0.001) { pa.setY(i, ny); changed.add(i); }
   }
+  if (!changed.size) return;
   pa.needsUpdate = true;
-  if (recompute) coreGroundMesh.geometry.computeVertexNormals();
+  // normais só das faces tocadas: computeVertexNormals() na malha inteira
+  // (224×224) a cada bloco era um spike de dezenas de ms dirigindo
+  const na = geo.attributes.normal;
+  const idx = geo.index.array;
+  const touchedFaces = [];
+  for (let f = 0; f < idx.length; f += 3) {
+    if (changed.has(idx[f]) || changed.has(idx[f + 1]) || changed.has(idx[f + 2])) touchedFaces.push(f);
+  }
+  const zeroed = new Set();
+  for (const f of touchedFaces) {
+    for (let k = 0; k < 3; k++) {
+      const v = idx[f + k];
+      if (!zeroed.has(v)) { zeroed.add(v); na.setXYZ(v, 0, 0, 0); }
+    }
+  }
+  const ax = new THREE.Vector3(), bx = new THREE.Vector3(), cxv = new THREE.Vector3();
+  const cb = new THREE.Vector3(), ab = new THREE.Vector3(), n = new THREE.Vector3();
+  const acc = (vi, nx, ny2, nz) => na.setXYZ(vi, na.getX(vi) + nx, na.getY(vi) + ny2, na.getZ(vi) + nz);
+  for (const f of touchedFaces) {
+    const [ia, ib, ic] = [idx[f], idx[f + 1], idx[f + 2]];
+    ax.fromBufferAttribute(pa, ia); bx.fromBufferAttribute(pa, ib); cxv.fromBufferAttribute(pa, ic);
+    cb.subVectors(cxv, bx); ab.subVectors(ax, bx); n.crossVectors(cb, ab);
+    acc(ia, n.x, n.y, n.z); acc(ib, n.x, n.y, n.z); acc(ic, n.x, n.y, n.z);
+  }
+  for (const v of zeroed) {
+    n.set(na.getX(v), na.getY(v), na.getZ(v));
+    if (n.lengthSq() > 0) { n.normalize(); na.setXYZ(v, n.x, n.y, n.z); } else na.setXYZ(v, 0, 1, 0);
+  }
+  na.needsUpdate = true;
 }
 let namedRebuildTimer = null;
 function rebuildNamedAndMinimap() {
@@ -1329,12 +1398,12 @@ function rebuildNamedAndMinimap() {
   namedRebuildTimer = setTimeout(() => {
     namedRebuildTimer = null;
     namedSegments.length = 0;
-    minimapSegments.length = 0;
+    minimap.segments.length = 0;
     for (const ch of loadedChunks.values()) {
-      for (const s of ch.segs) minimapSegments.push([s.ax, s.az, s.bx, s.bz]);
+      for (const s of ch.segs) minimap.segments.push([s.ax, s.az, s.bx, s.bz]);
       for (const ns of ch.named) namedSegments.push(ns);
     }
-    renderMinimapBase();
+    minimap.renderBase();
   }, 1200);
 }
 function rngFor(seed) {
@@ -1512,6 +1581,7 @@ async function buildChunkProps(segs, group, cx, cz) {
       lampSpots.push({ x: seg.ax + (seg.bx - seg.ax) * t + px * off, z: seg.az + (seg.bz - seg.az) * t + pz * off, px, pz });
     }
   }
+  // eslint-disable-next-line no-constant-binary-expression, no-constant-condition -- BK desligado de propósito (toggle manual)
   if (false && kit?.lamp?.parts?.length && lampSpots.length) { // idem: BK só nos heróis
     for (const part of kit.lamp.parts) {
       const inst = new THREE.InstancedMesh(part.geometry, part.material, lampSpots.length);
@@ -1556,6 +1626,7 @@ async function buildChunkProps(segs, group, cx, cz) {
     const flip = rnd() > 0.5 ? 1 : -1;
     parked.push({ x: p.x, z: p.z, yaw: yawOf(p.dirX * flip, p.dirZ * flip), color: PARK_COLORS[Math.floor(rnd() * PARK_COLORS.length)] });
   }
+  // eslint-disable-next-line no-constant-binary-expression, no-constant-condition -- BK desligado de propósito (toggle manual)
   if (false && kit?.car?.parts?.length && parked.length) { // idem: carro BK (200k tris) só no tráfego, decimado
     // estacionados do BlenderKit (instanced por parte da malha, tom variado por instância)
     const tints = parked.map(() => 0.78 + rnd() * 0.34);
@@ -1683,12 +1754,18 @@ async function fetchChunkData(cx, cz) {
   return decodeBlockBytes(payload);
 }
 
-const yieldFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+// rende um quadro pro loop desenhar; o timeout destrava aba em segundo plano (rAF pausado)
+const yieldFrame = () => new Promise((r) => {
+  let done = false;
+  const fin = () => { if (!done) { done = true; r(); } };
+  requestAnimationFrame(fin);
+  setTimeout(fin, 50);
+});
 
 // Orçamento cooperativo de montagem de bloco: etapa pesada rende um quadro
 // quando passa de BUILD_BUDGET_MS — sem fatia longa na thread principal
 // (os engasgos de 60–100 ms). worstSlice* alimenta o painel de diagnóstico.
-const BUILD_BUDGET_MS = 6;
+const BUILD_BUDGET_MS = 10; // fatia < quadro de 60fps; menos yields = bloco pronto mais rápido no boot
 let worstSliceMs = 0, worstSliceStage = '—';
 async function budgetYield(t0, stage) {
   const now = performance.now();
@@ -1716,12 +1793,16 @@ async function loadChunk(cx, cz, mode = 'full', focus = null) {
   if (pendingChunks.size >= 2) return; // 2 builds por vez: rajada ao cruzar fronteira vira spike
   if (existing) unloadChunk(key);
   pendingChunks.add(key);
-  let bt = performance.now();
+  let bt; // relógio da fatia: nasce no fim do decode (tempo de worker não conta)
+  let group = null;
   try {
     const data = await fetchChunkData(cx, cz);
     bt = performance.now(); // decode roda no worker: tempo de espera não é fatia da thread principal
     if (data.demTile) DEMTILE_CACHE.set(key, data.demTile);
-    const group = new THREE.Group();
+    group = new THREE.Group();
+    // entra na cena já: cada etapa pronta sobe pro GPU no quadro seguinte, em
+    // vez de despejar o bloco inteiro (buffers de todas as etapas) num quadro só
+    scene.add(group);
     const nameProps = data.roadNames.map(([n, r, h]) => ({ name: n || null, ref: r || null, highway: h || null }));
     const roadFeatures = [];
     let cur = null, curNi = -1, prevEnd = null;
@@ -1865,7 +1946,6 @@ async function loadChunk(cx, cz, mode = 'full', focus = null) {
     bt = performance.now();
     if (mode === 'full') await buildChunkProps(segs, group, cx, cz);
 
-    scene.add(group);
     loadedChunks.set(key, { group, points, segs, named, roadFeatures, mode, detailed: wantDetailed });
     rebuildNamedAndMinimap();
     console.log(`[chunk] ${key} carregado (total ${loadedChunks.size})`);
@@ -1873,6 +1953,7 @@ async function loadChunk(cx, cz, mode = 'full', focus = null) {
     roadGraphDirty = true;
   } catch (e) {
     console.warn('[chunk] falhou', key, e);
+    if (group) scene.remove(group); // não deixa bloco pela metade na cena
   }
   pendingChunks.delete(key);
 }
@@ -2032,7 +2113,9 @@ function buildMiranteForest() {
   const trunkGeo = new THREE.CylinderGeometry(0.15, 0.26, 2.4, 5, 1, true); trunkGeo.translate(0, 1.2, 0);
   const canopyGeo = new THREE.ConeGeometry(1.7, 3.4, 6); canopyGeo.translate(0, 3.2, 0); // pinheiro: cone, não esfera achatada
   const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({ color: 0x53402c, roughness: 1 }), mats.length);
-  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0x46603c, roughness: 1, flatShading: true, envMapIntensity: 0.35 }), mats.length);
+  // base BRANCA: a cor vem do instanceColor por árvore — com a base verde-escura
+  // o produto das duas era preto (pirâmides negras na encosta e no horizonte)
+  const canopies = new THREE.InstancedMesh(canopyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true, envMapIntensity: 0.35 }), mats.length);
   const greens = [0x27431f, 0x33512a, 0x213a1e, 0x3d5c33, 0x2e4d26];
   mats.forEach((it, i) => {
     const m = new THREE.Matrix4().compose(
@@ -2205,7 +2288,7 @@ function registerRoads(features) {
     const isPath = PATHS.includes(f.properties.highway);
     const hs = isPath ? null : smoothHeights(pts);
     for (let i = 0; i < pts.length - 1; i++) {
-      minimapSegments.push([pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z]);
+      minimap.segments.push([pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z]);
       if (label) namedSegments.push({ ax: pts[i].x, az: pts[i].z, bx: pts[i + 1].x, bz: pts[i + 1].z, label });
       const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
       if (!isPath && len > 0.5) {
@@ -2288,70 +2371,7 @@ function nearestStreetLabel(x, z) {
 }
 
 // --- Minimapa ---------------------------------------------------------------
-let minimapImg = null;
-const minimapCanvas = document.getElementById('minimap');
-const mmCtx = minimapCanvas.getContext('2d');
-let minimapBase = null;
-function renderMinimapBase() {
-  minimapBase = document.createElement('canvas');
-  minimapBase.width = minimapBase.height = 440;
-  const c = minimapBase.getContext('2d');
-  c.fillStyle = '#14201a'; c.fillRect(0, 0, 440, 440);
-  const scale = 440 / (WORLD_HALF * 2);
-  c.strokeStyle = 'rgba(200,215,200,0.55)'; c.lineWidth = 1.4;
-  c.beginPath();
-  for (const [ax, az, bx, bz] of minimapSegments) {
-    c.moveTo((ax + WORLD_HALF) * scale, (az + WORLD_HALF) * scale);
-    c.lineTo((bx + WORLD_HALF) * scale, (bz + WORLD_HALF) * scale);
-  }
-  c.stroke();
-}
-function drawMinimap(st) {
-  const scale = 220 / (WORLD_HALF * 2);
-  mmCtx.clearRect(0, 0, 220, 220);
-  if (minimapImg) {
-    // recorte do PNG do município centrado no jogador (±WORLD_HALF metros)
-    const BB = { w: -43.40, e: -42.60, n: -22.30, s: -22.90 };
-    const lonW = ORIGIN.lon + (st.x - WORLD_HALF) / METERS_PER_DEG_LON;
-    const lonE = ORIGIN.lon + (st.x + WORLD_HALF) / METERS_PER_DEG_LON;
-    const latN = ORIGIN.lat + WORLD_HALF / METERS_PER_DEG_LAT;
-    const latS = ORIGIN.lat - WORLD_HALF / METERS_PER_DEG_LAT;
-    const iw = minimapImg.width, ih = minimapImg.height;
-    const sx = ((lonW - BB.w) / (BB.e - BB.w)) * iw;
-    const sw = ((lonE - lonW) / (BB.e - BB.w)) * iw;
-    const sy = ((BB.n - latN) / (BB.n - BB.s)) * ih;
-    const sh = ((latN - latS) / (BB.n - BB.s)) * ih;
-    const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy);
-    const cx1 = Math.min(iw, sx + sw), cy1 = Math.min(ih, sy + sh);
-    if (cx1 - cx0 > 4 && cy1 - cy0 > 4) {
-      mmCtx.drawImage(minimapImg, cx0, cy0, cx1 - cx0, cy1 - cy0, 0, 0, 220, 220);
-    } else if (minimapBase) {
-      mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
-    }
-  } else if (minimapBase) {
-    mmCtx.drawImage(minimapBase, 0, 0, 220, 220);
-  } else {
-    return;
-  }
-  const px = (st.x + WORLD_HALF) * scale, pz = (st.z + WORLD_HALF) * scale;
-  const fx = Math.sin(st.heading), fz = -Math.cos(st.heading);
-  mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
-  mmCtx.beginPath(); mmCtx.moveTo(px, pz); mmCtx.lineTo(px + fx * 12, pz + fz * 12); mmCtx.stroke();
-  const mTarget = missionTargetPos();
-  if (mTarget) {
-    const mx = (mTarget.x + WORLD_HALF) * scale, mz = (mTarget.z + WORLD_HALF) * scale;
-    if (mx >= -10 && mx <= 230 && mz >= -10 && mz <= 230) {
-      mmCtx.strokeStyle = '#ffd23f'; mmCtx.lineWidth = 2.5;
-      mmCtx.beginPath(); mmCtx.arc(mx, mz, 7, 0, Math.PI * 2); mmCtx.stroke();
-      mmCtx.fillStyle = '#ffd23f';
-      mmCtx.beginPath(); mmCtx.arc(mx, mz, 2.5, 0, Math.PI * 2); mmCtx.fill();
-    }
-  }
-  mmCtx.fillStyle = '#ffd23f';
-  mmCtx.beginPath(); mmCtx.arc(px, pz, 4, 0, Math.PI * 2); mmCtx.fill();
-  mmCtx.fillStyle = 'rgba(255,255,255,0.85)'; mmCtx.font = 'bold 13px sans-serif';
-  mmCtx.fillText('N', 8, 18);
-}
+// Implementação em src/world/minimap.js (instância `minimap`, lá no topo).
 
 // --- Carregamento -----------------------------------------------------------
 const loadingEl = document.getElementById('loading');
@@ -2377,6 +2397,29 @@ const PRESETS = {
   medio: { postMax: 1, shadowMap: 1024, shadowR: 140, full: 2, load: 4, unload: 4, trees: 90, bkTrees: 10, peds: 8 },
   alto: { postMax: 2, shadowMap: 2048, shadowR: 160, full: 3, load: 5, unload: 6, trees: 130, bkTrees: 14, peds: 12 },
 };
+// Vídeo integrado (Intel UHD/Iris, Radeon Graphics/Vega, software): o automático
+// NÃO passa de "médio" — subir pra "alto" ligava GTAO+bloom, recompilava shaders
+// no meio do jogo (freeze de ~1,75 s) e o FPS despencava pra ~24, entrando em
+// vai-e-vem. Manual no painel F3 continua podendo escolher "alto".
+let integratedGPU = false, autoPresetCap = 'alto', gpuRendererStr = '';
+let gameReady = false; // adaptativo só roda depois do boot liberado (não briga com o loading)
+let qualityCooldownUntil = 0; // depois de mexer na qualidade, segurar ~15-30 s antes de subir de novo
+let goodStreak = 0; // avaliações seguidas (1/s) a ≥58 FPS rumo ao próximo passo pra cima
+const AUTO_UP_STABLE_EVALS = 15; // ~15 s seguidos a ≥58 FPS antes de UM passo pra cima
+function detectIntegratedGPU() {
+  try {
+    const gl = renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const raw = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : String(gl.getParameter(gl.RENDERER) || '');
+    const s = raw.toLowerCase();
+    gpuRendererStr = raw;
+    const needles = ['intel', 'uhd graphics', 'hd graphics', 'iris', 'radeon graphics', 'vega', 'llvmpipe', 'swiftshader', 'software rasterizer'];
+    integratedGPU = needles.some((n) => s.includes(n));
+  } catch { integratedGPU = false; }
+  if (integratedGPU) autoPresetCap = 'medio';
+  console.log(`[qualidade] GPU "${gpuRendererStr || '?'}" · integrada=${integratedGPU} · teto do automático=${autoPresetCap}`);
+}
+detectIntegratedGPU();
 function applyResScale() {
   const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
   const cap = Math.min(window.devicePixelRatio || 1, caps[postLevel] * resScale);
@@ -2387,10 +2430,14 @@ function applyResScale() {
   }
 }
 function applyPreset(name, manual = false) {
+  if (!PRESETS[name]) return;
+  const orderAll = ['baixo', 'medio', 'alto'];
+  if (!manual && orderAll.indexOf(name) > orderAll.indexOf(autoPresetCap)) name = autoPresetCap; // automático não passa do teto (vídeo integrado)
   const P = PRESETS[name];
-  if (!P) return;
+  const changed = name !== qualityPreset;
   qualityPreset = name;
   presetManual = manual;
+  if (changed) { goodStreak = 0; qualityCooldownUntil = performance.now() + 15000; } // segurar antes de subir de novo (anti vai-e-vem)
   FULL_RADIUS = P.full; LOAD_RADIUS = P.load; UNLOAD_RADIUS = P.unload;
   treeAttempts = P.trees;
   bkTreeCap = P.bkTrees;
@@ -2406,12 +2453,13 @@ function applyPreset(name, manual = false) {
 }
 function stepPreset(dir) {
   const order = ['baixo', 'medio', 'alto'];
+  const capIdx = presetManual ? 2 : order.indexOf(autoPresetCap);
   const i = order.indexOf(qualityPreset);
-  const n = order[Math.min(2, Math.max(0, i + dir))];
+  const n = order[Math.min(capIdx, Math.max(0, i + dir))];
   if (n !== qualityPreset) applyPreset(n, false);
 }
 let lastFps = 0, diagOpen = false, diagTimer = null, diagTraffic = true;
-let adaptEvals = 0, goodStreak = 0;
+let adaptEvals = 0;
 function applyPostLevel(level) {
   postLevel = THREE.MathUtils.clamp(level, -1, 2);
   const caps = { 2: 1.25, 1: 1.25, 0: 1.0, '-1': 1.5 };
@@ -2428,26 +2476,76 @@ function applyPostLevel(level) {
 }
 function adaptQuality(fps) {
   adaptEvals++;
-  if (adaptEvals <= 2) return; // aquece (loading/streaming inicial não conta)
+  if (adaptEvals <= 3 || !gameReady) return; // aquece (loading/streaming inicial não conta)
+  const now = performance.now();
   if (fps < 25) {
     goodStreak = 0;
+    qualityCooldownUntil = now + 30000; // quem despencou não volta a subir tão cedo (quebra o vai-e-vem)
     if (resScale > 0.75) { resScale = Math.max(0.75, resScale - 0.125); applyResScale(); }
     else if (!presetManual && qualityPreset !== 'baixo') stepPreset(-1);
-    else if (composer && postLevel > -1) applyPostLevel(postLevel - 1);
+    else if (!presetManual && composer && postLevel > -1) applyPostLevel(postLevel - 1);
   } else if (fps < 45) {
     goodStreak = 0;
-    if (composer && postLevel === 2) applyPostLevel(1);
+    qualityCooldownUntil = now + 20000;
+    if (!presetManual && composer && postLevel === 2) applyPostLevel(1);
   } else if (fps >= 58) {
     goodStreak++;
-    if (goodStreak >= 3) {
-      if (resScale < 1) { resScale = Math.min(1, resScale + 0.125); applyResScale(); }
-      else if (!presetManual && qualityPreset !== 'alto') stepPreset(1);
-      else if (composer && postLevel < PRESETS[qualityPreset].postMax) applyPostLevel(postLevel + 1);
+    // só sobe depois de MUITOS segundos estáveis e fora do cooldown pós-queda —
+    // 3 s era o que fazia "baixo → alto" sozinho, travava 1,75 s recompilando
+    // shaders do pós e caía pra 24 FPS em loop.
+    if (goodStreak >= AUTO_UP_STABLE_EVALS && now >= qualityCooldownUntil) {
       goodStreak = 0;
+      let stepped = false;
+      if (resScale < 1) { resScale = Math.min(1, resScale + 0.125); applyResScale(); stepped = true; }
+      else if (!presetManual && qualityPreset !== autoPresetCap) { stepPreset(1); stepped = true; }
+      else if (!presetManual && composer && postLevel < PRESETS[qualityPreset].postMax) { applyPostLevel(postLevel + 1); stepped = true; }
+      if (stepped) qualityCooldownUntil = now + 15000;
     }
   } else goodStreak = 0;
 }
 let gtaoPass = null;
+// Pré-compila TODOS os níveis do pós no carregamento (direto + grade + GTAO + bloom):
+// ligar GTAO/bloom no meio do jogo recompilava os shaders na hora (freeze de ~1,75 s).
+// Roda com a tela de loading por cima; cada nível rende um quadro entre um e outro.
+async function precompileShaders() {
+  const targetLevel = postLevel;
+  try {
+    // No carregamento só o nível 0 (grade — o que roda na abertura): GTAO (1),
+    // bloom (2) e as variantes diretas (-1) compilam em background logo após
+    // liberar — o automático só chega no GTAO depois de ~18 s estáveis, então
+    // sobra folga; e são o chunk grosso do tempo de boot.
+    const levels = composer ? [0] : [-1];
+    for (const lvl of levels) {
+      applyPostLevel(lvl);
+      // compile(scene) uma vez (variantes do composer); renderizar compila os passes.
+      // Render MINÚSCULO: o custo é compilar shader (driver), não rasterizar a tela cheia.
+      if (lvl === 0 || lvl === -1) { try { renderer.compile(scene, camera); } catch { /* best-effort: falha aqui não pode travar o boot */ } }
+      try { if (composer && lvl >= 0) { composer.setSize(160, 90); composer.render(); } } catch { /* best-effort: falha aqui não pode travar o boot */ }
+      await yieldFrame();
+    }
+    // variante da fachada de loja (material com textura que só nasce dirigindo)
+    try {
+      const dummy = new THREE.Mesh(
+        new THREE.PlaneGeometry(9, 4),
+        new THREE.MeshStandardMaterial({ map: storefrontTexture('Loja', 'Loja'), roughness: 0.85, metalness: 0.05 })
+      );
+      camera.updateMatrixWorld(true);
+      const fwd = new THREE.Vector3();
+      camera.getWorldDirection(fwd);
+      dummy.position.copy(camera.position).addScaledVector(fwd, 6);
+      dummy.lookAt(camera.position);
+      scene.add(dummy);
+      dummy.updateMatrixWorld(true);
+      renderer.compile(scene, camera);
+      scene.remove(dummy);
+      dummy.geometry.dispose();
+      dummy.material.dispose();
+    } catch { /* best-effort: falha aqui não pode travar o boot */ }
+  } finally {
+    applyPostLevel(targetLevel);
+  }
+  await yieldFrame();
+}
 let stats = null;
 let carState = null, car = null, cameraMode = 0;
 let controlMode = 'foot';
@@ -2474,7 +2572,7 @@ function getRoadGraph() {
   // throttle: dirigir streama bloco toda hora — rebuild completo a cada vez
   // vira spike; grafo de até 2 s atrás serve pro tráfego/pedestres
   const now = performance.now();
-  if (roadGraphDirty && (!roadGraph || now - roadGraphBuiltAt > 2000)) {
+  if (roadGraphDirty && (!roadGraph || now - roadGraphBuiltAt > 5000)) {
     roadGraph = buildRoadGraph(loadedChunks);
     roadGraphDirty = false;
     roadGraphBuiltAt = now;
@@ -2483,7 +2581,7 @@ function getRoadGraph() {
 }
 // Teleporte de teste (F3 / ?spawn=centro|alto|mirante): leva carro+jogador
 // pro lugar (via mais perto se o bloco já carregou) e o streaming corre atrás.
-async function teleportToLocality(query) {
+async function teleportToLocality(query, opts = {}) {
   if (!carState || !playerState) return false;
   const q = (query || '').toLowerCase();
   let wx, wz;
@@ -2507,12 +2605,15 @@ async function teleportToLocality(query) {
   loadingEl.style.display = 'block';
   const pcx = Math.floor(wx / CHUNK_CELL), pcz = Math.floor(wz / CHUNK_CELL);
   // retry até o bloco central do destino estar de pé (o teto de concorrência
-  // faz loadChunk retornar cedo pros excedentes — insistir em ciclos de 0,7 s)
-  const deadline = Date.now() + 10000;
+  // faz loadChunk retornar cedo pros excedentes — insistir em ciclos de 0,7 s).
+  // fastBoot (abertura do jogo): só o bloco central — pré-carregar o anel de 25
+  // blocos antes de liberar a tela era o carregamento de ~13 s; o resto streama atrás.
+  const deadline = Date.now() + (opts.fastBoot ? 5000 : 10000);
   const focus = { cx: pcx, cz: pcz }; // detalhe medido a partir do DESTINO, não do carro parado na origem
   while (!loadedChunks.has(chunkKey(pcx, pcz)) && Date.now() < deadline) {
     const ring = [];
-    for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
+    const R = opts.fastBoot ? 0 : 2;
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
       ring.push([dx, dz, Math.max(Math.abs(dx), Math.abs(dz))]);
     }
     ring.sort((a, b) => (a[2] - b[2]) || ((Math.abs(a[0]) + Math.abs(a[1])) - (Math.abs(b[0]) + Math.abs(b[1]))));
@@ -2570,7 +2671,13 @@ let dodgeQueued = false, dodgeT = 0;
 const buildingColliders = new Map(); // chunkKey -> colliders[] (Rapier, só blocos detalhados)
 let spawnView = true; // o jogo SEMPRE nasce no Mirante do Soberbo (terraço, olhando pro vale)
 
+const bootT0 = performance.now();
+function bootMark(label) {
+  console.log(`[boot] ${label}: ${Math.round(performance.now() - bootT0)} ms`);
+}
 async function init() {
+  await loadGameData(); // config + missão + diálogos antes de qualquer sistema que os use
+  bootMark('config+missão+diálogos');
   chunkManifest = await fetch('./chunks500/manifest.json').then((r) => r.json()).catch(() => null);
   if (chunkManifest) for (const c of chunkManifest.chunks) {
     const cx = Array.isArray(c) ? c[0] : c.cx, cz = Array.isArray(c) ? c[1] : c.cz;
@@ -2586,6 +2693,7 @@ async function init() {
     });
   localityPoints.push({ name: 'Centro', ...toWorld(-42.96754, -22.41139) }); // centroide comercial mais denso (places_merged)
   await loadDEM();
+  bootMark('manifest+localidades+DEM');
   // DEM distante (anel até a baía) carrega depois que o jogo abrir — fundo não segura o boot
   try {
     await RAPIER.init();
@@ -2602,8 +2710,10 @@ async function init() {
     console.warn('[rapier] indisponivel, modo cinematico', e);
     physics = null;
   }
+  bootMark('Rapier (WASM+física)');
   // (registro de ruas e relevo por bloco: ver loadChunk/redisplaceCoreRect)
   PBR = await loadPBRTextures();
+  bootMark('texturas PBR');
   if (PBR && PBR.grass) {
     const applyGrass = (mat, rep) => {
       if (!mat) return;
@@ -2618,45 +2728,37 @@ async function init() {
     applyGrass(coreGroundMat, 170);
   }
 
-  // kit urbano BlenderKit em paralelo (NÃO bloqueia o boot): os blocos que
-  // nascerem antes dele ficar pronto usam o procedural; os seguintes, o GLB.
-  loadCityKit().catch(() => null);
+  // kit urbano BlenderKit NÃO começa aqui: os decoders Draco disputavam CPU
+  // com a pré-compilação de shaders. Sobe depois do gameReady (startBackgroundLoads);
+  // blocos que nascerem antes usam o procedural, como já era o desenho.
 
+  // Save novo: a missão 01 abre no Centro (teleporte logo abaixo) — carregar o
+  // bloco do Mirante e os 8 vizinhos só pra descartar em seguida disputava os
+  // 2 slots de build com o bloco do Centro e inflava o boot (~13 s).
+  const bootFreshMission = !SAVE.missionProgress.m01;
   // streaming: só o bloco central é aguardado (tem o spawn e a BR do enquadramento);
   // vizinhos em paralelo e o resto pelo updateChunks — boot sem esperar 9 builds
   {
     const sw = toWorld(SPAWN.lon, SPAWN.lat);
     const scx = Math.floor(sw.x / CHUNK_CELL), scz = Math.floor(sw.z / CHUNK_CELL);
-    await Promise.race([
-      loadChunk(scx, scz),
-      new Promise((r) => setTimeout(r, 12000)), // chunk travado não segura o boot; ele streama depois
-    ]);
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-      if (dx !== 0 || dz !== 0) loadChunk(scx + dx, scz + dz);
+    if (!bootFreshMission) {
+      await Promise.race([
+        loadChunk(scx, scz),
+        new Promise((r) => setTimeout(r, 6000)), // chunk travado não segura o boot; ele streama depois
+      ]);
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        if (dx !== 0 || dz !== 0) loadChunk(scx + dx, scz + dz);
+      }
+      if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
+      const spawnFeats = [];
+      for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
+      computeMiranteFrame(spawnFeats);
     }
-    if (coreGroundMesh) coreGroundMesh.geometry.computeVertexNormals();
-    const spawnFeats = [];
-    for (const ch of loadedChunks.values()) spawnFeats.push(...ch.roadFeatures);
-    computeMiranteFrame(spawnFeats);
   }
-  // sem corrida de 3 s: com a máquina lenta a imagem estourava o prazo, caía
-  // pro canvas-base escuro (quase invisível em escala de mundo) e nunca tentava de novo
-  minimapImg = await (async () => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return await Promise.race([
-          new Promise((res, rej) => {
-            const im = new Image();
-            im.onload = () => res(im);
-            im.onerror = rej;
-            im.src = './data/minimap.jpg';
-          }),
-          new Promise((_, rej) => setTimeout(rej, 20000)),
-        ]);
-      } catch { /* tenta de novo */ }
-    }
-    return null;
-  })();
+  bootMark(`bloco do spawn ${bootFreshMission ? 'pulado (save novo vai pro Centro)' : 'carregado'}`);
+  // minimapa: baixa em segundo plano (não segura mais o boot; até lá o draw
+  // usa a base desenhada das vias). As 3 tentativas vivem em Minimap.load().
+  minimap.load();
   npcManager = new NpcManager(scene, {
     terrainHeight,
     events,
@@ -2692,6 +2794,7 @@ async function init() {
   caramelo = new Caramelo(scene, { terrainHeight, roadHeightAt, events });
   storefrontManager = new StorefrontManager(scene, {
     terrainHeight,
+    roadHeightAt,
     segsNear: (x, z) => nearSegPool(x, z),
     featuresNear: (x, z, r) => nearbyPlaceFeatures(x, z, r),
   });
@@ -2700,56 +2803,24 @@ async function init() {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   registerPlaceClick();
 
-  buildLocalityLabels(localitiesJson.features || []);
-
+  // etiquetas de bairro e mata do Mirante sobem depois do gameReady (startBackgroundLoads):
+  // ~40 canvas + 1000 instâncias não seguram mais a liberação do jogo
   setTimeout(() => { loadDemFar().then(() => buildFarTerrain()).catch(() => {}); }, 1500);
   // (patch manual do mirante removido: o DEM real + blend do terraço no heightAt dão conta, sem emenda visível)
   buildMiranteApron();
-  buildMiranteForest();
   buildMiranteStructures();
   buildDedo();
   // vegetação/postes/estacionados agora nascem por bloco (buildChunkProps)
 
-  renderMinimapBase();
+  minimap.renderBase();
   car = buildCar();
   scene.add(car.group);
-  // visual do carro do jogador vira o GLB do kit quando ele carregar (fallback: caixas)
-  loadCityKit().then(() => {
-    createTreeImeshes();
-    refreshTreeInstances();
-    const bk = makeCityKitCarMesh();
-    if (!bk) return;
-    for (const child of [...car.group.children]) {
-      car.group.remove(child);
-      child.traverse((o) => {
-        if (o.geometry) o.geometry.dispose();
-        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
-      });
-    }
-    for (const child of [...bk.group.children]) car.group.add(child);
-    car.wheels = [];
-    // tráfego já nascido com caixas vira BK também (os novos já nascem BK)
-    if (trafficManager) {
-      for (const tc of trafficManager.cars) {
-        const bk2 = makeCityKitCarMesh();
-        if (!bk2) break;
-        const old = tc.mesh.group;
-        bk2.group.position.copy(old.position);
-        bk2.group.rotation.copy(old.rotation);
-        trafficManager.scene.remove(old);
-        trafficManager.scene.add(bk2.group);
-        tc.mesh = bk2;
-      }
-    }
-  }).catch(() => {});
+  // troca pro visual BK do carro/árvores: registrada em startBackgroundLoads (pós-gameReady)
   const spawn = findSpawn();
   carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
   car.group.position.set(carState.x, roadHeightAt(carState.x, carState.z), carState.z);
   car.group.rotation.y = -carState.heading;
-  // props BlenderKit (glTF) no Mirante — assets via tools/blenderkit_fetch.py
-  loadBlendkitProps(scene, { x: carState.x, z: carState.z, heading: carState.heading, heightAt })
-    .then((n) => { if (n) console.log(`[blendkit] ${n} props no Mirante`); })
-    .catch(() => {});
+  // props BlenderKit do Mirante: disparam em startBackgroundLoads (pós-gameReady)
   // personagem a pé (Fase 1): nasce ao lado do carro, no terraço do Mirante
   player = buildPlayerMesh(SAVE.player.appearance);
   scene.add(player.group);
@@ -2778,14 +2849,13 @@ async function init() {
     SAVE.player.appearance.rocketbox = 'Female_Adult_01';
     persistSave();
   }
-  loadRocketboxForPlayer(SAVE.player.appearance.rocketbox)
-    .then((ok) => { if (!ok) tryUpgradeAvatar(); })
-    .catch(() => tryUpgradeAvatar());
+  // avatar Rocketbox (parse de FBX na thread principal) também sobe em startBackgroundLoads
   if (caramelo) caramelo.setPose(playerState.x + 1.2, playerState.z + 0.8, playerState.heading);
-  const freshMission = !SAVE.missionProgress.m01;
-  mission = { stage: 0, t: 0, left: 20, loseT: 0, target: null };
+  const freshMission = bootFreshMission;
+  mission = { stage: 0, t: 0, left: M01.stages[1].timeLimit, loseT: 0, target: null };
   if (freshMission) {
-    await teleportToLocality('centro'); // M01 abre no Centro, perto do açougue (GDD)
+    await teleportToLocality('centro', { fastBoot: true }); // M01 abre no Centro, perto do açougue (GDD); só o bloco central espera aqui
+    bootMark('teleporte pro Centro (só bloco central)');
     missionSetStage(0);
   } else {
     mission.stage = SAVE.missionProgress.m01?.stage ?? 0;
@@ -2864,12 +2934,76 @@ async function init() {
     console.log('[pos] EffectComposer + GTAO + bloom ativos');
     applyPostLevel(postLevel);
     applyPreset('medio', false);
-    try { renderer.compile(scene, camera); } catch {} // shaders prontos no loading, sem hitch no F3/play
   } catch (e) {
     console.warn('[pos] pos-processamento indisponivel, render direto', e);
     composer = null;
     postLevel = -1;
   }
+  // shaders de TODOS os níveis prontos antes de liberar o jogo (sem freeze ao ligar o pós)
+  loadingEl.textContent = 'Compilando shaders…';
+  loadingEl.style.display = 'block';
+  bootMark('antes da pré-compilação de shaders');
+  await precompileShaders();
+  bootMark('shaders pré-compilados');
+  gameReady = true;
+  // Background DEPOIS da liberação: kit BK (Draco), props do Mirante e avatar
+  // Rocketbox (parse de FBX) disputavam CPU com o boot; etiquetas e mata idem.
+  loadCityKit().catch(() => null);
+  loadCityKit().then(() => {
+    createTreeImeshes();
+    refreshTreeInstances();
+    const bk = makeCityKitCarMesh();
+    if (!bk) return;
+    for (const child of [...car.group.children]) {
+      car.group.remove(child);
+      child.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
+      });
+    }
+    for (const child of [...bk.group.children]) car.group.add(child);
+    car.wheels = [];
+    if (trafficManager) {
+      for (const tc of trafficManager.cars) {
+        const bk2 = makeCityKitCarMesh();
+        if (!bk2) break;
+        const old = tc.mesh.group;
+        bk2.group.position.copy(old.position);
+        bk2.group.rotation.copy(old.rotation);
+        trafficManager.scene.remove(old);
+        trafficManager.scene.add(bk2.group);
+        tc.mesh = bk2;
+      }
+    }
+  }).catch(() => {});
+  loadBlendkitProps(scene, { x: carState.x, z: carState.z, heading: carState.heading, heightAt })
+    .then((n) => { if (n) console.log(`[blendkit] ${n} props no Mirante`); })
+    .catch(() => {});
+  loadRocketboxForPlayer(SAVE.player.appearance.rocketbox)
+    .then((ok) => { if (!ok) tryUpgradeAvatar(); })
+    .catch(() => tryUpgradeAvatar());
+  setTimeout(() => {
+    buildLocalityLabels(localitiesJson.features || []);
+    buildMiranteForest();
+  }, 500);
+  // resto da pré-compilação (bloom + variantes diretas) em background, render minúsculo:
+  // sai do tempo de tela de loading sem perder o "sem freeze ao ligar o pós" —
+  // quem clicar em Alto nos 2 primeiros segundos ainda pode notar um engasgo único.
+  setTimeout(async () => {
+    try {
+      if (composer) {
+        composer.renderToScreen = false; // compila GTAO/bloom sem apresentar frame minúsculo
+        applyPostLevel(2);
+        composer.setSize(160, 90);
+        composer.render();
+        composer.renderToScreen = true;
+      }
+      try { renderer.compile(scene, camera); } catch { /* best-effort: falha aqui não pode travar o boot */ }
+    } catch { /* best-effort: falha aqui não pode travar o boot */ }
+    applyPostLevel(postLevel); // restaura tamanho cheio e enable dos passes
+    bootMark('GTAO/bloom/direto pré-compilados (background)');
+  }, 300);
+  bootMark('backgrounds disparados');
 
   loadingEl.style.display = 'none';
   console.log(`[protótipo v3] streaming: ${loadedChunks.size} blocos carregados`);
@@ -2889,6 +3023,14 @@ async function init() {
     get selfieMode() { return selfieMode; },
     get footCamDist() { return footCamDist; },
     get postLevel() { return postLevel; },
+    get input() { return input; },
+    get M01() { return M01; },
+    get DIALOGS() { return DIALOGS; },
+    get minimap() { return minimap; },
+    get integratedGPU() { return integratedGPU; },
+    get autoPresetCap() { return autoPresetCap; },
+    get gpuRendererStr() { return gpuRendererStr; },
+    get qualityPreset() { return qualityPreset; },
     get loadedChunks() { return loadedChunks; },
     get treeImeshes() { return treeImeshes; },
     get rocketboxRig() { return rocketboxRig; },
@@ -2905,16 +3047,14 @@ init().catch((err) => {
 });
 
 // --- Input ------------------------------------------------------------------
-const keys = new Set();
-window.addEventListener('keydown', (e) => {
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
-  keys.add(e.code);
-  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+// Estado de teclas e bindings vivem em src/core/input.js; aqui fica a lógica.
+input.onKeyDown((e) => {
+  if (input.actionDown('forward') || input.actionDown('back') || input.actionDown('left') || input.actionDown('right')) {
     spawnView = false;
     const popup = document.getElementById('place-popup');
     if (popup) popup.style.display = 'none';
   }
-  if (e.code === 'KeyR' && carState && car) {
+  if (input.actionFor(e.code, 'respawn') && carState && car) {
     const spawn = findSpawn();
     carState = { x: spawn.x, z: spawn.z, heading: spawn.heading, speed: 0, steer: 0 };
     if (playerState) {
@@ -2929,42 +3069,42 @@ window.addEventListener('keydown', (e) => {
     if (player) player.group.visible = true;
     spawnView = true;
   }
-  if (e.code === 'KeyC' && controlMode === 'car') cameraMode = (cameraMode + 1) % 3;
-  if (e.code === 'KeyC' && controlMode === 'foot' && playerState) playerState.crouch = !playerState.crouch;
-  if (e.code === 'KeyF') toggleVehicle();
-  if (e.code === 'KeyE' && controlMode === 'foot') interactNearest();
-  if (e.code === 'KeyK' && controlMode === 'foot' && combat) combat.kick();
-  if (e.code === 'KeyL' && controlMode === 'foot') dodgeQueued = true;
-  if (e.code === 'Tab') {
+  if (input.actionFor(e.code, 'camera') && controlMode === 'car') cameraMode = (cameraMode + 1) % 3;
+  if (input.actionFor(e.code, 'camera') && controlMode === 'foot' && playerState) playerState.crouch = !playerState.crouch;
+  if (input.actionFor(e.code, 'toggleVehicle')) toggleVehicle();
+  if (input.actionFor(e.code, 'interact') && controlMode === 'foot') interactNearest();
+  if (input.actionFor(e.code, 'kick') && controlMode === 'foot' && combat) combat.kick();
+  if (input.actionFor(e.code, 'dodge') && controlMode === 'foot') dodgeQueued = true;
+  if (input.actionFor(e.code, 'lock')) {
     e.preventDefault();
     if (controlMode === 'foot' && combat) combat.toggleLock();
   }
   if (controlMode === 'foot' && combat) {
-    if (e.code === 'Digit1') combat.specialPastelada();
-    if (e.code === 'Digit2') combat.specialChinelada();
-    if (e.code === 'Digit3') combat.specialBolsada();
-    if (e.code === 'Digit4') combat.specialAbraco();
-    if (e.code === 'KeyV') combat.cycleWeapon();
+    if (input.actionFor(e.code, 'special1')) combat.specialPastelada();
+    if (input.actionFor(e.code, 'special2')) combat.specialChinelada();
+    if (input.actionFor(e.code, 'special3')) combat.specialBolsada();
+    if (input.actionFor(e.code, 'special4')) combat.specialAbraco();
+    if (input.actionFor(e.code, 'cycleWeapon')) combat.cycleWeapon();
   }
-  if (e.code === 'KeyJ' && controlMode === 'foot') carameloSniff();
-  if (e.code === 'KeyU' && controlMode === 'foot') carameloDistract();
-  if (e.code === 'KeyB' && controlMode === 'foot') carameloBark();
-  if (e.code === 'KeyH' && caramelo) caramelo.toggleFollow();
+  if (input.actionFor(e.code, 'sniff') && controlMode === 'foot') carameloSniff();
+  if (input.actionFor(e.code, 'distract') && controlMode === 'foot') carameloDistract();
+  if (input.actionFor(e.code, 'bark') && controlMode === 'foot') carameloBark();
+  if (input.actionFor(e.code, 'followDog') && caramelo) caramelo.toggleFollow();
   const tag = e.target?.tagName;
   const typing = tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
   if (!typing) {
-    if (e.code === 'KeyO') toggleAvatarPanel();
-    if (e.code === 'KeyP') togglePhotoMode();
-    if (e.code === 'KeyT' && controlMode === 'foot' && !charSelectOpen) {
+    if (input.actionFor(e.code, 'avatarPanel')) toggleAvatarPanel();
+    if (input.actionFor(e.code, 'photo')) togglePhotoMode();
+    if (input.actionFor(e.code, 'selfie') && controlMode === 'foot' && !charSelectOpen) {
       selfieMode = !selfieMode;
       events.emit('camera:selfie', { on: selfieMode });
     }
-    if (e.code === 'KeyN' && controlMode === 'foot' && !charSelectOpen) openCharSelect();
-    if (e.code === 'F3') { e.preventDefault(); toggleDiag(); }
-    if (e.code === 'Escape' && charSelectOpen) closeCharSelect(false);
+    if (input.actionFor(e.code, 'charSelect') && controlMode === 'foot' && !charSelectOpen) openCharSelect();
+    if (input.actionFor(e.code, 'diag')) { e.preventDefault(); toggleDiag(); }
+    if (input.actionFor(e.code, 'closeUi') && charSelectOpen) closeCharSelect(false);
   }
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
+input.attach();
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -2983,7 +3123,7 @@ const vitalBarsEl = document.getElementById('vital-bars');
 const vidaBarEl = document.getElementById('vida-bar');
 const staminaBarEl = document.getElementById('stamina-bar');
 const weaponLineEl = document.getElementById('weapon-line');
-const WEAPON_NAMES = { baguete: 'Baguete', pa: 'Pá de pedreiro', bengala: 'Bengala', 'guarda-chuva': 'Guarda-chuva' };
+// nomes de armas: fonte única em combat.js (WEAPON_INFO)
 const clock = new THREE.Clock();
 let streetTimer = 0, minimapTimer = 0;
 const camPos = new THREE.Vector3(0, 6, 12);
@@ -2996,9 +3136,13 @@ function step(dt) {
 }
 
 function stepCar(dt) {
-  const throttle = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const steerIn = (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0);
-  const handbrake = keys.has('Space');
+  if (gameState.is('menu') || gameState.is('dialogo')) {
+    focusX = carState.x; focusZ = carState.z; focusHeading = carState.heading;
+    return;
+  }
+  const throttle = (input.actionDown('forward') ? 1 : 0) - (input.actionDown('back') ? 1 : 0);
+  const steerIn = (input.actionDown('left') ? 1 : 0) - (input.actionDown('right') ? 1 : 0);
+  const handbrake = input.actionDown('handbrake');
 
   if (throttle > 0) carState.speed += 11 * dt * (1 - Math.max(0, carState.speed) / 46);
   else if (throttle < 0) carState.speed += (carState.speed > 0.5 ? -16 : -6) * dt;
@@ -3006,10 +3150,28 @@ function stepCar(dt) {
   carState.speed = THREE.MathUtils.clamp(carState.speed, -11, 44);
   if (Math.abs(carState.speed) < 0.05 && throttle === 0) carState.speed = 0;
 
-  const maxSteer = 0.5 / (1 + Math.abs(carState.speed) * 0.028);
-  carState.steer += (steerIn * maxSteer - carState.steer) * Math.min(1, dt * 9);
+  // ângulo de roda bem menor em velocidade + teto de guinada: antes o yaw/subia
+  // com a velocidade (~3,5 rad/s a 44 m/s) e o carro saía da pista pro barranco num toque
+  const maxSteer = 0.55 / (1 + Math.abs(carState.speed) * 0.14);
+  carState.steer += (steerIn * maxSteer - carState.steer) * Math.min(1, dt * (steerIn ? 9 : 12));
   if (Math.abs(carState.speed) > 0.05) {
-    carState.heading -= (carState.speed / 2.8) * Math.tan(carState.steer) * dt; // steer>0 = esquerda
+    let yaw = (carState.speed / 2.8) * Math.tan(carState.steer); // steer>0 = esquerda
+    const maxYaw = 1.9 / (1 + Math.abs(carState.speed) * 0.07);
+    yaw = THREE.MathUtils.clamp(yaw, -maxYaw, maxYaw);
+    carState.heading -= yaw * dt;
+    if (steerIn === 0) {
+      // roda solta perto da via: alinhamento suave à direção da rua — o carro
+      // acompanha a curva da BR (1,4/s) em vez de ir reto pro barranco
+      const near = closestRoad(carState.x, carState.z);
+      if (near && near.dist < (near.seg.width || 6) / 2 + 3) {
+        const roadH = Math.atan2(near.seg.bx - near.seg.ax, -(near.seg.bz - near.seg.az));
+        let err = roadH - carState.heading;
+        while (err > Math.PI) err -= 2 * Math.PI;
+        while (err < -Math.PI) err += 2 * Math.PI;
+        if (Math.abs(err) > Math.PI / 2) err += err > 0 ? -Math.PI : Math.PI; // mão dupla: vale o outro sentido
+        carState.heading += err * Math.min(1, dt * 1.4) * Math.min(1, Math.abs(carState.speed) / 6);
+      }
+    }
   }
 
   const fx = Math.sin(carState.heading), fz = -Math.cos(carState.heading);
@@ -3434,7 +3596,7 @@ function updateDiagPanel() {
   const info = renderer.info;
   const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
   el.textContent =
-    `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós ${postLevel} · ${qualityPreset} · res ${resScale.toFixed(2)} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
+    `${Math.round(lastFps)} FPS · ${(1000 / Math.max(1, lastFps)).toFixed(1)} ms/quadro · pós ${postLevel} · ${qualityPreset} (auto≤${autoPresetCap}) · res ${resScale.toFixed(2)} · DPR ${renderer.getPixelRatio().toFixed(2)}\n` +
     `draw calls ${info.render.calls} · tris ${(info.render.triangles / 1000).toFixed(0)}k · geom ${info.memory.geometries} · tex ${info.memory.textures}\n` +
     `heap JS ${heap} MB · blocos ${loadedChunks.size} · NPC ${npcManager?.npcs.length ?? '-'} · ped ${pedManager?.walkers.length ?? '-'} · tráfego ${trafficManager?.cars.length ?? '-'}\n` +
     `montagem de bloco: pior fatia contínua ${worstSliceMs} ms (${worstSliceStage})`;
@@ -3469,6 +3631,67 @@ function initDiagPanel() {
   document.querySelectorAll('#diag-panel [data-spawn]').forEach((b) => {
     b.addEventListener('click', () => teleportToLocality(b.dataset.spawn));
   });
+  // consumidor real do barramento: o painel reflete troca de nível de pós na hora
+  events.on('pos:quality', () => { if (diagOpen) updateDiagPanel(); });
+}
+
+// --- Dados externos (data/*.json, GDD 4.6/7.2) ------------------------------
+// Fonte de tuning: config.json (presets/larguras/spawn), missions/mission01.json
+// (etapas/textos/distâncias) e dialogs/pt-br.json (textos de HUD). Os defaults
+// embutidos abaixo são SÓ fallback se o fetch falhar — editar o JSON afina o jogo.
+const DEFAULT_MISSION01 = {
+  id: 'm01',
+  stages: [
+    { stage: 0, catchDistance: 1.8, text: 'Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça!', textWithDistance: 'Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça! ({dist} m)' },
+    { stage: 1, timeLimit: 20, fiscalSpeed: 5.2, catchDistance: 1.8, resetDistance: 16, winDistance: 35, loseTime: 3, text: 'Missão 01 · Despiste o Fiscal Rogério — {seconds} s' },
+    { stage: 2, snackMaxDistance: 300, snackIdealDistance: 200, snackMinDistance: 60, arrivalDistance: 6, targetName: 'a barraca de pastel', text: 'Missão 01 · Vá até {name} ({dist} m)', textNoDistance: 'Missão 01 · Vá até {name}' },
+    { stage: 3, duration: 3, text: 'Missão 01 · Dividindo o salgado com o Caramelo…' },
+  ],
+  complete: { affinity: 30, money: 50, text: 'Missão completa! {name} é seu companheiro · +R$ 50' },
+};
+let M01 = DEFAULT_MISSION01;
+let DIALOGS = {
+  namePanel: { title: 'O CACHORRO TE ADOTOU', prompt: 'Ele agora é seu companheiro. Dê um nome a ele:', placeholder: 'Caramelo', defaultName: 'Caramelo', confirmButton: 'Confirmar nome' },
+  hud: { weaponHandsEmpty: 'mãos vazias' },
+};
+const fmt = (tpl, vars) => String(tpl).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+function applyGameConfig(cfg) {
+  if (cfg.presets) for (const k of Object.keys(cfg.presets)) if (PRESETS[k]) Object.assign(PRESETS[k], cfg.presets[k]);
+  if (cfg.roadWidths) Object.assign(ROAD_WIDTH, cfg.roadWidths);
+  if (cfg.spawn) Object.assign(SPAWN, cfg.spawn);
+  if (cfg.miranteRect) Object.assign(MIRANTE_RECT, cfg.miranteRect);
+  console.log('[config] data/config.json aplicado');
+}
+function mergeMission01(loaded) {
+  return {
+    ...DEFAULT_MISSION01, ...loaded,
+    stages: DEFAULT_MISSION01.stages.map((s, i) => ({ ...s, ...(loaded.stages?.[i] || {}) })),
+    complete: { ...DEFAULT_MISSION01.complete, ...(loaded.complete || {}) },
+  };
+}
+function applyDialogTexts() {
+  const t = DIALOGS.namePanel;
+  const titleEl = document.querySelector('#mission-name-panel .mn-title');
+  if (titleEl) titleEl.textContent = t.title;
+  const promptEl = document.querySelector('#mission-name-panel p');
+  if (promptEl) promptEl.textContent = t.prompt;
+  const inp = document.getElementById('mn-input');
+  if (inp) inp.placeholder = t.placeholder;
+  const btn = document.getElementById('mn-confirm');
+  if (btn) btn.textContent = t.confirmButton;
+}
+async function loadGameData() {
+  const fetchJson = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const [cfg, m01, dlg] = await Promise.all([
+    fetchJson('./data/config.json'),
+    fetchJson('./data/missions/mission01.json'),
+    fetchJson('./data/dialogs/pt-br.json'),
+  ]);
+  if (cfg) applyGameConfig(cfg);
+  if (m01) M01 = mergeMission01(m01);
+  if (dlg?.namePanel) DIALOGS.namePanel = { ...DIALOGS.namePanel, ...dlg.namePanel };
+  if (dlg?.hud) DIALOGS.hud = { ...DIALOGS.hud, ...dlg.hud };
+  applyDialogTexts();
 }
 
 // --- Missão 01 "O Sócio de Quatro Patas" (tutorial) -------------------------
@@ -3540,20 +3763,20 @@ function ensurePastelCart() {
   return pastelCart;
 }
 
-// Alvo do estágio 2: a barraca de pastel a 120–300 m do jogador (ideal ~200 m),
-// na calçada da via carregada mais perto dessa distância. TETO DURO de 300 m:
+// Alvo do estágio 2: a barraca de pastel na faixa de distância do M01 (estágio 2),
+// na calçada da via carregada mais perto do ideal. TETO DURO no snackMaxDistance:
 // a versão anterior varria todos os blocos carregados sem teto no retorno
 // final — do Centro, o "melhor" restaurante carregado era o do Mirante, a 6 km.
-const SNACK_MAX_DIST = 300, SNACK_IDEAL_DIST = 200;
 function findSnackTarget() {
+  const S2 = M01.stages[2];
   const px = playerState.x, pz = playerState.z;
   const pool = nearSegPool(px, pz);
   const stride = Math.max(1, Math.floor(pool.length / 6000));
   let best = null, bestScore = Infinity;
   const consider = (x, z, yaw) => {
     const d = Math.hypot(x - px, z - pz);
-    if (d < 60 || d > SNACK_MAX_DIST) return;
-    const score = Math.abs(d - SNACK_IDEAL_DIST);
+    if (d < S2.snackMinDistance || d > S2.snackMaxDistance) return;
+    const score = Math.abs(d - S2.snackIdealDistance);
     if (score < bestScore) { bestScore = score; best = { x, z, yaw }; }
   };
   for (let pi = 0; pi < pool.length; pi += stride) {
@@ -3570,15 +3793,15 @@ function findSnackTarget() {
       consider(bx + dz * off, bz - dx * off, yaw);
     }
   }
-  if (!best) { // sem via no raio: 200 m à frente do jogador (dentro do teto por construção)
+  if (!best) { // sem via no raio: distância ideal à frente do jogador (dentro do teto por construção)
     const fx = Math.sin(playerState.heading), fz = -Math.cos(playerState.heading);
-    best = { x: px + fx * SNACK_IDEAL_DIST, z: pz + fz * SNACK_IDEAL_DIST, yaw: playerState.heading };
+    best = { x: px + fx * S2.snackIdealDistance, z: pz + fz * S2.snackIdealDistance, yaw: playerState.heading };
   }
   const cart = ensurePastelCart();
   cart.position.set(best.x, terrainHeight(best.x, best.z), best.z);
   cart.rotation.y = best.yaw + Math.PI / 2;
   cart.visible = true;
-  return { x: best.x, z: best.z, name: 'a barraca de pastel' };
+  return { x: best.x, z: best.z, name: S2.targetName };
 }
 
 function spawnFiscal() {
@@ -3611,7 +3834,7 @@ function missionSetStage(stage) {
   mission.stage = stage;
   mission.t = 0;
   mission.loseT = 0;
-  if (stage === 1) mission.left = 20;
+  if (stage === 1) mission.left = M01.stages[1].timeLimit;
   SAVE.missionProgress.m01 = { stage, done: stage >= 4 && !!SAVE.caramelo.name };
   persistSave();
   if (caramelo) caramelo.state.mode = stage === 0 ? 'flee' : 'follow';
@@ -3625,18 +3848,20 @@ function missionSetStage(stage) {
 function missionObjectiveText() {
   if (!mission || mission.stage >= 4 || !playerState) return '';
   const p = playerState;
+  const S = M01.stages;
   if (mission.stage === 0) {
     const c = caramelo?.state;
     const d = c ? Math.round(Math.hypot(c.x - p.x, c.z - p.z)) : null;
-    return d === null ? 'Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça!' : `Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça! (${d} m)`;
+    return d === null ? S[0].text : fmt(S[0].textWithDistance, { dist: d });
   }
-  if (mission.stage === 1) return `Missão 01 · Despiste o Fiscal Rogério — ${Math.ceil(mission.left ?? 20)} s`;
+  if (mission.stage === 1) return fmt(S[1].text, { seconds: Math.ceil(mission.left ?? S[1].timeLimit) });
   if (mission.stage === 2) {
     const t = mission.target;
     const d = t ? Math.round(Math.hypot(t.x - p.x, t.z - p.z)) : null;
-    return `Missão 01 · Vá até ${t?.name || 'a barraca de pastel'}${d === null ? '' : ` (${d} m)`}`;
+    const vars = { name: t?.name || S[2].targetName, dist: d };
+    return d === null ? fmt(S[2].textNoDistance, vars) : fmt(S[2].text, vars);
   }
-  return 'Missão 01 · Dividindo o salgado com o Caramelo…';
+  return S[3].text;
 }
 
 function updateObjectiveLine() {
@@ -3652,16 +3877,16 @@ function openNamePanel() {
   const el = document.getElementById('mission-name-panel');
   if (el) el.style.display = 'flex';
   const inp = document.getElementById('mn-input');
-  if (inp) { inp.value = SAVE.caramelo.name || 'Caramelo'; inp.focus(); }
-  gameState.set('menu');
+  if (inp) { inp.value = SAVE.caramelo.name || DIALOGS.namePanel.defaultName; inp.focus(); }
+  gameState.set('dialogo'); // painel de nome é diálogo; confirmName volta pra explorando
 }
 
 function confirmName() {
   const inp = document.getElementById('mn-input');
-  const name = (inp?.value || '').trim() || 'Caramelo';
+  const name = (inp?.value || '').trim() || DIALOGS.namePanel.defaultName;
   SAVE.caramelo.name = name;
-  SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + 30;
-  SAVE.money = (SAVE.money || 0) + 50;
+  SAVE.caramelo.affinity = (SAVE.caramelo.affinity || 0) + M01.complete.affinity;
+  SAVE.money = (SAVE.money || 0) + M01.complete.money;
   SAVE.missionProgress.m01 = { stage: 4, done: true };
   persistSave();
   missionNameOpen = false;
@@ -3672,7 +3897,7 @@ function confirmName() {
   events.emit('mission:m01Complete', { name });
   const oel = document.getElementById('objective-line');
   if (oel) {
-    oel.textContent = `Missão completa! ${name} é seu companheiro · +R$ 50`;
+    oel.textContent = fmt(M01.complete.text, { name });
     oel.style.display = 'block';
     setTimeout(() => { if (mission?.stage >= 4) oel.style.display = 'none'; }, 6000);
   }
@@ -3681,17 +3906,19 @@ function confirmName() {
 function missionUpdate(dt) {
   if (!mission || !playerState || mission.stage >= 4) return;
   const p = playerState;
+  const S = M01.stages;
   if (mission.stage === 0 && caramelo) {
-    if (Math.hypot(caramelo.state.x - p.x, caramelo.state.z - p.z) < 1.8) missionSetStage(1);
+    if (Math.hypot(caramelo.state.x - p.x, caramelo.state.z - p.z) < S[0].catchDistance) missionSetStage(1);
   } else if (mission.stage === 1 && fiscal) {
+    const S1 = S[1];
     mission.left -= dt;
     const dx = p.x - fiscal.x, dz = p.z - fiscal.z;
     const d = Math.hypot(dx, dz) || 1;
     fiscal.heading = Math.atan2(-dx, -dz);
-    fiscal.x += (dx / d) * 5.2 * dt;
-    fiscal.z += (dz / d) * 5.2 * dt;
+    fiscal.x += (dx / d) * S1.fiscalSpeed * dt;
+    fiscal.z += (dz / d) * S1.fiscalSpeed * dt;
     fiscal.y = terrainHeight(fiscal.x, fiscal.z);
-    fiscal.walkPhase += dt * 5.2 * 1.9;
+    fiscal.walkPhase += dt * S1.fiscalSpeed * 1.9;
     const sw = Math.sin(fiscal.walkPhase) * 0.55;
     fiscal.mesh.group.position.set(fiscal.x, fiscal.y, fiscal.z);
     fiscal.mesh.group.rotation.set(0, fiscal.heading, 0);
@@ -3699,23 +3926,23 @@ function missionUpdate(dt) {
     fiscal.mesh.legR.rotation.x = -sw;
     fiscal.mesh.armL.rotation.x = -sw * 0.8;
     fiscal.mesh.armR.rotation.x = -1.2;
-    if (d < 1.8) {
+    if (d < S1.catchDistance) {
       const fx = -Math.sin(p.heading), fz = -Math.cos(p.heading);
-      fiscal.x = p.x - fx * 16;
-      fiscal.z = p.z - fz * 16;
-      mission.left = 20;
+      fiscal.x = p.x - fx * S1.resetDistance;
+      fiscal.z = p.z - fz * S1.resetDistance;
+      mission.left = S1.timeLimit;
       mission.loseT = 0;
-    } else if (d > 35) {
+    } else if (d > S1.winDistance) {
       mission.loseT += dt;
     } else {
       mission.loseT = 0;
     }
-    if (mission.left <= 0 || mission.loseT > 3) missionSetStage(2);
+    if (mission.left <= 0 || mission.loseT > S1.loseTime) missionSetStage(2);
   } else if (mission.stage === 2 && mission.target) {
-    if (Math.hypot(mission.target.x - p.x, mission.target.z - p.z) < 6) missionSetStage(3);
+    if (Math.hypot(mission.target.x - p.x, mission.target.z - p.z) < S[2].arrivalDistance) missionSetStage(3);
   } else if (mission.stage === 3) {
     mission.t += dt;
-    if (mission.t > 3) {
+    if (mission.t > S[3].duration) {
       missionSetStage(4);
       openNamePanel();
     }
@@ -3903,24 +4130,28 @@ function stepFoot(dt) {
     focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
     return;
   }
-  const input = {
-    f: keys.has('KeyW') || keys.has('ArrowUp'),
-    b: keys.has('KeyS') || keys.has('ArrowDown'),
-    l: keys.has('KeyA') || keys.has('ArrowLeft'),
-    r: keys.has('KeyD') || keys.has('ArrowRight'),
-    sprint: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-    jump: keys.has('Space'),
+  if ((gameState.is('menu') || gameState.is('dialogo')) && playerState) {
+    focusX = playerState.x; focusZ = playerState.z; focusHeading = playerState.heading;
+    return;
+  }
+  const pad = {
+    f: input.actionDown('forward'),
+    b: input.actionDown('back'),
+    l: input.actionDown('left'),
+    r: input.actionDown('right'),
+    sprint: input.actionDown('sprint'),
+    jump: input.actionDown('jump'),
     crouch: playerState.crouch,
   };
-  input.block = !!(combat && combat.blocking);
-  input.dodge = dodgeQueued;
+  pad.block = !!(combat && combat.blocking);
+  pad.dodge = dodgeQueued;
   dodgeQueued = false;
   // Sem alvo travado: direção estilo carro (acelera/esterça/visão traseira).
   // Com lock-on: strafe de combate relativo à câmera (updatePlayer).
   const locked = !!(combat && combat.lockTarget && combat.validLock());
   const res = locked
-    ? updatePlayer(playerState, dt, input, camYaw, terrainHeight, SAVE.player.attributes, !physics)
-    : updatePlayerDrive(playerState, dt, input, terrainHeight, SAVE.player.attributes, !physics);
+    ? updatePlayer(playerState, dt, pad, camYaw, terrainHeight, SAVE.player.attributes, !physics)
+    : updatePlayerDrive(playerState, dt, pad, terrainHeight, SAVE.player.attributes, !physics);
   if (physics && playerBody && playerCollider) {
     playerState.vy = Math.max(playerState.vy - 12 * dt, -14);
     playerBody.setTranslation({ x: playerState.x, y: playerState.y + 0.9, z: playerState.z }, true);
@@ -4121,13 +4352,13 @@ function stepCommon(dt) {
     staminaBarEl.style.width = `${SAVE.player.attributes.stamina}%`;
     if (weaponLineEl) {
       const w = combat?.equipped();
-      weaponLineEl.textContent = w ? `${WEAPON_NAMES[w.type] || w.type} · dur ${w.durability}` : 'mãos vazias';
+      weaponLineEl.textContent = w ? `${WEAPON_INFO[w.type]?.name || w.type} · dur ${w.durability}` : DIALOGS.hud.weaponHandsEmpty;
     }
   }
   chunkTimer -= dt;
   if (chunkTimer <= 0) { chunkTimer = 0.7; updateChunks(); }
   minimapTimer -= dt;
-  if (minimapTimer <= 0) { minimapTimer = 0.25; drawMinimap({ x: focusX, z: focusZ, heading: focusHeading }); }
+  if (minimapTimer <= 0) { minimapTimer = 0.25; minimap.draw({ x: focusX, z: focusZ, heading: focusHeading }); }
   if (detailGround) {
     const dsx = Math.round(focusX / 10) * 10, dsz = Math.round(focusZ / 10) * 10;
     if (dsx !== detailGround.userData.sx || dsz !== detailGround.userData.sz) updateDetailGround(dsx, dsz);

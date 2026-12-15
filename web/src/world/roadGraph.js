@@ -1,10 +1,16 @@
 // Grafo viário dos blocos carregados (Fase 3): nós = extremos dos segmentos (grade 10 m).
 // Edges respeitam mão única de *_link (a->b conforme o sentido original do OSM).
 
+// chave numérica do nó (grade de 10 m): montar string por segmento no rebuild
+// virava spike dirigindo — número é bem mais barato no Map.
+export function nodeKeyOf(x, z) {
+  return (Math.round(x / 10) + 10000) * 100000 + (Math.round(z / 10) + 10000);
+}
+
 export function buildRoadGraph(loadedChunks) {
   const nodes = new Map();
   const edges = [];
-  const keyOf = (x, z) => `${Math.round(x / 10)},${Math.round(z / 10)}`;
+  const keyOf = nodeKeyOf;
   const nodeFor = (x, z) => {
     const k = keyOf(x, z);
     if (!nodes.has(k)) nodes.set(k, { key: k, x, z, segs: [] });
@@ -26,10 +32,14 @@ export function buildRoadGraph(loadedChunks) {
 }
 
 export function nearestNode(graph, x, z) {
-  let best = null, bestD = Infinity;
+  let best = null,
+    bestD = Infinity;
   for (const n of graph.nodes.values()) {
     const d = Math.hypot(n.x - x, n.z - z);
-    if (d < bestD) { bestD = d; best = n; }
+    if (d < bestD) {
+      bestD = d;
+      best = n;
+    }
   }
   return best;
 }

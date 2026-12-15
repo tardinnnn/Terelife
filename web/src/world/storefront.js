@@ -45,6 +45,16 @@ function seededRand(seed) {
 
 const texCache = new Map();
 
+function storefrontKey(name, category) {
+  return `${fictionalBrandName(name)}|${category}`;
+}
+
+// textura já gerada (sem gerar): o refresh da fachada limita quantas texturas
+// novas nascem por ciclo — gerar até 10 canvas de uma vez era spike de quadro
+export function cachedStorefrontTexture(name, category) {
+  return texCache.get(storefrontKey(name, category)) || null;
+}
+
 export function storefrontTexture(name, category) {
   name = fictionalBrandName(name);
   const key = `${name}|${category}`;
@@ -176,8 +186,12 @@ export class StorefrontManager {
     const feats = this.deps.featuresNear(focus.x, focus.z, 90)
       .filter((f) => SHOP_CATS.has(f.category))
       .slice(0, POOL_SIZE);
+    const focusCell = `${Math.round(focus.x / 5)},${Math.round(focus.z / 5)}`;
+    const wanted = `${focusCell}#${feats.map((f) => f.name).join('|')}`;
+    if (wanted === this.key) return; // mesmo conjunto e mesma célula: nada a reposicionar
     const segs = this.deps.segsNear(focus.x, focus.z);
-    let used = 0;
+    let used = 0, generated = 0;
+    const placed = [];
     for (const f of feats) {
       let best = null, bestD = 40, bestSeg = null;
       for (const seg of segs) {
@@ -190,22 +204,35 @@ export class StorefrontManager {
       // leito da rua; longe demais do lugar (>14 m) não desenha — nada flutuando
       const vx = f.x - best.x, vz = f.z - best.z;
       const vl = Math.hypot(vx, vz) || 1;
-      const edgeOff = (bestSeg.width || 6) / 2 + 0.35;
+      const edgeOff = (bestSeg.width || 6) / 2 + 0.8;
       const px = best.x + (vx / vl) * edgeOff;
       const pz = best.z + (vz / vl) * edgeOff;
       if (Math.hypot(f.x - px, f.z - pz) > 14) continue;
-      const y = this.deps.terrainHeight(px, pz) + 2.0;
+      // no máximo 2 texturas novas por refresh (canvas 512×256 dói no quadro);
+      // o resto entra nos ciclos seguintes
+      let tex = cachedStorefrontTexture(f.name, f.category);
+      if (!tex) {
+        if (generated >= 2) continue;
+        tex = storefrontTexture(f.name, f.category);
+        generated++;
+      }
+      // base na altura DA VIA no ponto mais próximo (não no terreno do lado do
+      // prédio, que na encosta deixava o plano enterrado ou boiando no ar)
+      const roadY = this.deps.roadHeightAt ? this.deps.roadHeightAt(best.x, best.z) : this.deps.terrainHeight(best.x, best.z);
+      const y = roadY + 2.0;
       const mesh = this.planes[used++];
       mesh.position.set(px, y, pz);
       mesh.lookAt(best.x, y, best.z);
-      mesh.material.map = storefrontTexture(f.name, f.category);
-      mesh.material.needsUpdate = true;
+      if (mesh.material.map !== tex) { mesh.material.map = tex; mesh.material.needsUpdate = true; }
       mesh.visible = true;
+      placed.push(f.name);
       if (used >= POOL_SIZE) break;
     }
     for (let i = used; i < this.planes.length; i++) this.planes[i].visible = false;
     this.used = used;
-    this.key = feats.map((f) => f.name).join('|');
+    // só marca como resolvido se todas as lojas candidatas foram colocadas;
+    // faltando alguma (textura pendente), o próximo ciclo tenta de novo
+    this.key = placed.length === feats.length ? wanted : '';
   }
 
   update(dt, focus) {

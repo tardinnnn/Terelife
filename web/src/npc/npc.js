@@ -255,6 +255,7 @@ export class NpcManager {
         continue;
       }
 
+      // eslint-disable-next-line no-useless-assignment -- defaults dos ramos abaixo
       let tx = null, tz = null, speed = 1.6;
       if (n.state === 'chase' && onFoot) {
         tx = focus.x; tz = focus.z; speed = 3.3;

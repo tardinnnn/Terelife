@@ -1,4 +1,16 @@
 #!/bin/sh
-# Publica todo commit automaticamente no GitHub (regra do projeto).
+# Publica no GitHub SOMENTE se os testes rápidos passarem (regra do projeto).
 # Ativar neste clone:  git config core.hooksPath .githooks
-git push origin HEAD >> .git/push.log 2>&1 || true
+# Falhou check/teste -> commit fica local (nada de push); corrija e rode: git push
+ROOT=$(git rev-parse --show-toplevel)
+LOG="$ROOT/.git/push.log"
+cd "$ROOT/web" || exit 0
+if ! npm run check >>"$LOG" 2>&1; then
+  echo "[hook] check de sintaxe FALHOU — push NÃO feito ($(date '+%d/%m %H:%M'))" >>"$LOG"
+  exit 0
+fi
+if ! npm test >>"$LOG" 2>&1; then
+  echo "[hook] testes FALHARAM — push NÃO feito ($(date '+%d/%m %H:%M'))" >>"$LOG"
+  exit 0
+fi
+git push origin HEAD >>"$LOG" 2>&1 || true

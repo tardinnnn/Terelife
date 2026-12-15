@@ -2,5 +2,22 @@
   "name": "teresopolis-openworld-web-prototype",
   "private": true,
   "type": "module",
-  "description": "Protótipo web Parte 1: malha real de Teresópolis (OSM) dirigível no navegador."
+  "description": "Protótipo web Parte 1: malha real de Teresópolis (OSM) dirigível no navegador.",
+  "scripts": {
+    "build": "py ../tools/build.py",
+    "build:dry": "py ../tools/build.py --dry-run",
+    "serve": "py ../tools/serve.py",
+    "start": "py ../tools/serve.py",
+    "lint": "eslint .",
+    "check": "node ../tools/check-syntax.mjs",
+    "format": "prettier --write ../tests/*.test.mjs ../tools/check-syntax.mjs ../tools/smoke.mjs eslint.config.mjs src/core/input.js src/world/minimap.js src/world/roadGraph.js data/config.json data/missions/mission01.json data/dialogs/pt-br.json package.json",
+    "format:check": "prettier --check ../tests/*.test.mjs ../tools/check-syntax.mjs ../tools/smoke.mjs eslint.config.mjs src/core/input.js src/world/minimap.js src/world/roadGraph.js data/config.json data/missions/mission01.json data/dialogs/pt-br.json package.json",
+    "smoke": "node ../tools/smoke.mjs",
+    "test": "node --test \"../tests/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3"
+  }
 }

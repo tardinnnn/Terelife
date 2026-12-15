@@ -34,12 +34,22 @@ Arquivos-chave: `reports/parte1.md` (relatório completo) e `reports/minimapa-ce
 ### Como rodar o protótipo
 ```powershell
 cd C:\Bruna\Terelife
-py tools\fetch_osm.py       # só na primeira vez / pra atualizar os dados
-py tools\process_osm.py
+py tools\build.py           # pipeline completo (OSM -> GeoJSON -> DEM -> chunks500 -> minimapa)
 py tools\serve.py
 ```
+O build tem atalhos: `--dry-run` (só o plano), `--only dem,chunks500`, `--skip fetch`,
+`--force-fetch` (baixa o OSM de novo ignorando checkpoints). Os blocos de streaming
+(`web/chunks500/`, 9.219 arquivos gerados) **não são versionados** — num clone novo,
+rode o build completo ou `--only chunks500` (processed/DEM seguem no Git) antes de servir.
+CI roda lint/testes/smoke em todo push/PR (`.github/workflows/ci.yml`); o hook
+`post-commit` só publica depois que os testes locais passam. Pré-requisito do
+`merge_places`: `data/raw/overture_places.geojson` via
+`py -m overturemaps download --bbox=-43.25,-22.75,-42.70,-22.25 -f geojson -o data/raw/overture_places.geojson`.
 Depois abra http://localhost:8765 — **WASD/setas** dirigir, **Espaço** freio de mão,
 **C** câmera, **R** voltar ao spawn. (Requer internet: Three.js vem de CDN.)
+
+Atalhos npm (a partir de `web/`; three/rapier seguem vendored, devDeps só de lint/format):
+`npm run build` · `npm run serve` · `npm run lint` (ESLint) · `npm run check` (sintaxe) · `npm run format` (Prettier nos arquivos novos) · `npm test` (testes em `tests/`) · `npm run smoke` (abre o jogo headless e falha com qualquer erro de console).
 
 ### Limitações honestas desta parte
 - Relevo real via DEM IBGE RJ25 (`tools/build_dem_ibge.py`, grade 15 m; fallback Copernicus em `tools/build_dem.py`): ruas drapeadas com perfil suavizado e corredor de corte/aterro no terreno (a estrada manda); anel externo 90 m até a Baía (`tools/build_dem_far.py`); perto do Mirante do Soberbo o perfil autoral do vídeo compõe com o DEM e há faixa de asfalto do terraço encostada na BR-116.

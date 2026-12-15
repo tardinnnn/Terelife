@@ -1,0 +1,12 @@
+{
+  "namePanel": {
+    "title": "O CACHORRO TE ADOTOU",
+    "prompt": "Ele agora é seu companheiro. Dê um nome a ele:",
+    "placeholder": "Caramelo",
+    "defaultName": "Caramelo",
+    "confirmButton": "Confirmar nome"
+  },
+  "hud": {
+    "weaponHandsEmpty": "mãos vazias"
+  }
+}

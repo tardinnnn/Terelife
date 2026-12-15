@@ -250,7 +250,7 @@ export async function loadRocketboxWalkClips() {
     try {
       const clip = await loadRocketboxClipFile(CLIP_FILES[`walk_${g}`]);
       if (clip) out[`walk_${g}`] = clip;
-    } catch {}
+    } catch { /* best-effort */ }
   }
   return out;
 }

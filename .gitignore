@@ -5,6 +5,8 @@ data/dem/tiles/
 data/dem/ibge/
 # formato antigo de blocos (substituido pelos binarios de 500 m)
 web/chunks/
+# blocos de streaming gerados (regenerável com: py tools\build.py --only chunks500)
+web/chunks500/
 
 __pycache__/
 *.pyc

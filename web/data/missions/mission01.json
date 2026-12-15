@@ -1,0 +1,42 @@
+{
+  "id": "m01",
+  "title": "O Sócio de Quatro Patas",
+  "stages": [
+    {
+      "stage": 0,
+      "catchDistance": 1.8,
+      "text": "Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça!",
+      "textWithDistance": "Missão 01 · Pegue o Caramelo — ele fugiu com a linguiça! ({dist} m)"
+    },
+    {
+      "stage": 1,
+      "timeLimit": 20,
+      "fiscalSpeed": 5.2,
+      "catchDistance": 1.8,
+      "resetDistance": 16,
+      "winDistance": 35,
+      "loseTime": 3,
+      "text": "Missão 01 · Despiste o Fiscal Rogério — {seconds} s"
+    },
+    {
+      "stage": 2,
+      "snackMaxDistance": 300,
+      "snackIdealDistance": 200,
+      "snackMinDistance": 60,
+      "arrivalDistance": 6,
+      "targetName": "a barraca de pastel",
+      "text": "Missão 01 · Vá até {name} ({dist} m)",
+      "textNoDistance": "Missão 01 · Vá até {name}"
+    },
+    {
+      "stage": 3,
+      "duration": 3,
+      "text": "Missão 01 · Dividindo o salgado com o Caramelo…"
+    }
+  ],
+  "complete": {
+    "affinity": 30,
+    "money": 50,
+    "text": "Missão completa! {name} é seu companheiro · +R$ 50"
+  }
+}

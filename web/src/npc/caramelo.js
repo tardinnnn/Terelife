@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { prepareGlbScene } from '../world/blendkitProps.js?v=54';
+import { prepareGlbScene } from '../world/blendkitProps.js';
 
 // Caramelo (GDD 4.3): companheiro canino placeholder. Segue o jogador a pé,
 // senta no banco do carona quando o jogador dirige, nunca sofre dano.
@@ -194,6 +194,7 @@ export class Caramelo {
       head: bones.head || dummy(),
       bones,
       isGlb: true,
+      baseScale: k,
     };
     const s = this.state;
     holder.position.set(s.x, s.y, s.z);
@@ -222,20 +223,29 @@ export class Caramelo {
     const g = this.mesh.group;
 
     if (ctx.inCar) {
+      // sentado no banco do carona (direita, fileira da frente): pés na altura
+      // do assento (~0,5 m) e corpo comprimido em pose de sentado. Antes ia
+      // +0,82 m em pé — o corpo atravessava o teto e sobrava no capô/teto.
       const fx = Math.sin(ctx.carHeading), fz = -Math.cos(ctx.carHeading);
       const rx = -fz, rz = fx;
-      const px = ctx.carPos.x + fx * 0.3 + rx * 0.45;
-      const pz = ctx.carPos.z + fz * 0.3 + rz * 0.45;
+      const px = ctx.carPos.x + fx * 0.15 + rx * 0.42;
+      const pz = ctx.carPos.z + fz * 0.15 + rz * 0.42;
       s.x = px; s.z = pz;
-      s.y = this.deps.roadHeightAt(px, pz) + 0.82;
+      s.y = this.deps.roadHeightAt(px, pz) + 0.5;
       s.heading = Math.atan2(-fx, -fz);
       g.position.set(px, s.y, pz);
       g.rotation.set(0, s.heading, 0);
+      const bs = this.mesh.baseScale ?? 1;
+      g.scale.set(bs, bs * 0.78, bs); // sentado: achata a altura (cabe sob o teto)
       for (const leg of this.mesh.legs) leg.rotation.x = this.mesh.isGlb ? 0 : -1.1;
       s.wagPhase += dt * 6;
       this.mesh.tailPivot.rotation.y = Math.sin(s.wagPhase) * (this.mesh.isGlb ? 0.3 : 0.5);
       s.speedNow = 0;
       return;
+    }
+    { // a pé: altura normal de novo
+      const bs = this.mesh.baseScale ?? 1;
+      g.scale.set(bs, bs, bs);
     }
 
     for (const leg of this.mesh.legs) leg.rotation.x = 0;

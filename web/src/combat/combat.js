@@ -14,7 +14,7 @@ export const WEAPON_INFO = {
 function ensureCombat(save) {
   save.combat ??= {
     specials: { pastelada: true, chinelada: false, bolsada: false, abraco: false },
-    weapons: [{ type: 'baguete', durability: 12 }],
+    weapons: [{ type: 'baguete', durability: WEAPON_INFO.baguete.durability }],
     equipped: 0,
     stats: { kos: 0, blocked: 0 },
   };

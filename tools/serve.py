@@ -24,6 +24,15 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Sem isto o navegador guarda os módulos por heurística (Last-Modified)
+        # e mistura versões de dias diferentes — o jogo nem abria. Versionamento
+        # manual (?v=NN) acabou: os imports não têm mais query e tudo revalida
+        # (no-cache = pode guardar, mas confere com o servidor; 304 quando igual).
+        self.send_header('Cache-Control', 'no-cache, must-revalidate, max-age=0')
+        self.send_header('Pragma', 'no-cache')
+        super().end_headers()
+
     def setup(self):
         super().setup()
         # sem Nagle: header+body em segmentos minúsculos do loopback

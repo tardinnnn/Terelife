@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildPlayerMesh, randomAppearance } from '../player/player.js';
+import { nodeKeyOf } from './roadGraph.js';
 
 // Pedestres da Fase 3 (GDD 4.11): andam pelas calçadas dos blocos carregados,
 // trocam de via nos cruzamentos e às vezes atravessam fora da faixa.
@@ -53,7 +54,7 @@ export class PedestrianManager {
     if (!graph) return false;
     const endX = w.dir > 0 ? w.seg.bx : w.seg.ax;
     const endZ = w.dir > 0 ? w.seg.bz : w.seg.az;
-    const key = `${Math.round(endX / 10)},${Math.round(endZ / 10)}`;
+    const key = nodeKeyOf(endX, endZ);
     const node = graph.nodes.get(key);
     if (!node || !node.segs.length) return false;
     const options = node.segs.filter((e) => e.seg !== w.seg);
